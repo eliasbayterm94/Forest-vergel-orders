@@ -1082,3 +1082,80 @@ test('deshacer: Forest no puede', async () => {
   const r = await srcDelete(postEvent({ id: 'd1' }, { role: 'forest' }));
   assert.equal(parseRes(r).status, 403);
 });
+
+// ══════════════════════════════════════════════════════════════
+// REPORTE DE DIVERGENCIA DE KG
+// ══════════════════════════════════════════════════════════════
+//
+// Los dos caminos de entrada conviven a proposito: crear el bache a
+// mano sigue funcionando, y "Cereza por procesar" crea el bache con los
+// kg de la seleccion. Nada obliga a que los dos numeros coincidan, asi
+// que el reporte es el que lo pone en evidencia.
+
+test('divergencia: marca los baches cuyos kg no cuadran con sus fuentes', async () => {
+  setFake(createFakeSupabase({
+    production_lots: [
+      // Cuadra: no debe salir.
+      { id: 'l-ok', bache_code: '26-300', status: 'Drying', start_date: '2026-12-01',
+        processing_stage: 'cereza', kg_input_initial: 1000, lot_kind: 'main', is_blend: false },
+      // Las fuentes suman MENOS: falta materia por registrar.
+      { id: 'l-menos', bache_code: '26-301', status: 'Drying', start_date: '2026-12-02',
+        processing_stage: 'cereza', kg_input_initial: 2000, lot_kind: 'main', is_blend: false },
+      // Las fuentes suman MAS.
+      { id: 'l-mas', bache_code: '26-302', status: 'Drying', start_date: '2026-12-03',
+        processing_stage: 'cereza', kg_input_initial: 500, lot_kind: 'main', is_blend: false },
+      // Sin ninguna fuente: ya sale en el reporte de "sin fuente".
+      { id: 'l-sin', bache_code: '26-303', status: 'Drying', start_date: '2026-12-04',
+        processing_stage: 'cereza', kg_input_initial: 800, lot_kind: 'main', is_blend: false },
+      // Mezcla: hereda de sus componentes, no tiene fuentes propias.
+      { id: 'l-mz', bache_code: 'MZ-1', status: 'Ready', start_date: '2026-12-05',
+        processing_stage: 'seco', kg_input_initial: 300, lot_kind: 'main', is_blend: true },
+    ],
+    lot_input_sources: [
+      { production_lot_id: 'l-ok', kg: 600 },
+      { production_lot_id: 'l-ok', kg: 400 },
+      { production_lot_id: 'l-menos', kg: 1200 },
+      { production_lot_id: 'l-mas', kg: 700 },
+      { production_lot_id: 'l-mz', kg: 300 },
+    ],
+  }));
+
+  const r = parseRes(await srcList(getAs('forest', { divergent: 'true' })));
+  assert.equal(r.status, 200);
+  const codes = r.body.divergent_lots.map((l) => l.bache_code);
+  assert.deepEqual(codes, ['26-301', '26-302'], 'lo más torcido primero');
+
+  const menos = r.body.divergent_lots.find((l) => l.bache_code === '26-301');
+  assert.equal(menos.kg_lot, 2000);
+  assert.equal(menos.kg_sources, 1200);
+  assert.equal(menos.diff_kg, -800);
+  assert.equal(menos.diff_pct, -40);
+
+  const mas = r.body.divergent_lots.find((l) => l.bache_code === '26-302');
+  assert.equal(mas.diff_kg, 200);
+  assert.equal(mas.diff_pct, 40);
+});
+
+test('divergencia: un centavo de kg es redondeo, no divergencia', async () => {
+  setFake(createFakeSupabase({
+    production_lots: [
+      { id: 'l1', bache_code: '26-310', status: 'Drying', start_date: '2026-12-01',
+        processing_stage: 'cereza', kg_input_initial: 1000, lot_kind: 'main', is_blend: false },
+    ],
+    lot_input_sources: [{ production_lot_id: 'l1', kg: 1000.01 }],
+  }));
+  const r = parseRes(await srcList(getAs('forest', { divergent: 'true' })));
+  assert.deepEqual(r.body.divergent_lots, []);
+});
+
+test('divergencia: sin la tabla de fuentes devuelve vacío', async () => {
+  setFake(createFakeSupabase({
+    production_lots: [
+      { id: 'l1', bache_code: '26-310', status: 'Drying', start_date: '2026-12-01',
+        kg_input_initial: 1000, lot_kind: 'main', is_blend: false },
+    ],
+  }));
+  const r = parseRes(await srcList(getAs('forest', { divergent: 'true' })));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.divergent_lots, []);
+});

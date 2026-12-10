@@ -29,6 +29,7 @@ minimal email noise.
 | `/finca/dashboard`   | finca, admin  | Tablero El Vergel |
 | `/finca/inbox`       | finca, admin  | Pedidos entrantes + capacidad |
 | `/finca/recepciones` | finca, admin  | Materia prima que entra: proveedor, pesaje, precio, flotes, calidad |
+| `/finca/por-procesar` | finca, admin | Cereza por procesar: disponible, balance de masas, envío a producción |
 | `/admin/config` → Proveedores | admin | Quién entrega, y la franquicia de flotes pactada con cada uno |
 | `/finca/lots`        | finca, admin  | Lotes y asignaciones |
 
@@ -287,6 +288,40 @@ Lines whose data is missing are omitted rather than printed with a dash — "Bri
 lab failed. An estimated floater weight is labelled as estimated, so it is never read as measured.
 No recipients are embedded: the list changes, and putting it in the frontend would hand addresses
 to everyone who opens the screen.
+
+**Cereza por procesar** (`/finca/por-procesar`) is the stage between coffee arriving and a batch
+starting. It needs no table: available kg are derived as `coffee kg − floaters − already drawn`, and
+the mass balance is
+
+```
+recibido bruto  − flotes  = recibido neto  − enviado a procesar  = sin procesar
+```
+
+The on-hand figure comes from that subtraction, never from summing the available rows, so an
+overdraw drags the total instead of hiding in it — and a negative available stays negative, because
+clamping it to zero is exactly what kept nobody from seeing it.
+
+Material sits in three boxes that never mix, because each is costed differently: a **pool** at its
+weighted average, an **identified** reception at its own price, and **own** cherry with no price at
+all (T2 at dry exit). A reception with no amount paid is never absorbed into a purchase pool — it
+is excluded and reported. Letting one in dropped a 8,110 kg pool's average 19.8% and undercost a
+2,000 kg batch by 1,358,667 COP, with nothing failing.
+
+One entry stage per send: a batch has a single `processing_stage` and its expected yield comes from
+that stage's divisor, so cherry and dry parchment go to separate batches. Sending does NOT create
+the batch — the screen creates it the usual way first and then records the sources, so batch
+creation is unchanged and a failure leaves the batch listed under "lots without a source" as
+before. The sources are resolved before any is inserted: half a selection recorded would leave the
+mass balance tallying a draw nobody wanted.
+
+**Overdrawing an identified reception** passes with an alert rather than blocking — the same policy
+as a pool going negative, since a floater weight is sometimes an estimate. But cost per kg there is
+`paid / net`, so drawing more kg than arrived charges more than was paid, and the alert names the
+exact amount being invented. An undo (`lot-input-sources-delete`) returns the kg to available; it
+is refused once the batch has a frozen cost, because that snapshot was computed from this material.
+
+Because both entry paths coexist on purpose, nothing forces a batch's typed kg to equal the sum of
+its sources. `/forest/costeo` reports the ones that disagree.
 
 **Before the first lot can be costed**, a tariff version must exist in `/admin/config`. Until then
 batches close normally and the response says `no_tariff`.

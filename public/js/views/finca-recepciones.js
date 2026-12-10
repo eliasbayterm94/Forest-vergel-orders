@@ -17,7 +17,7 @@ import { sortableTable } from '../ui/sortable-table.js';
 import { openModal } from '../ui/modal.js';
 import { getSession } from '../auth.js';
 import { receptionMailtoUrl } from '../ui/reception-email.js';
-import { fmtKg, fmtDate } from '../ui/format.js';
+import { fmtKg, fmtKg2, fmtDate } from '../ui/format.js';
 
 const STAGES = [['cereza', 'Cereza'], ['despulpado', 'Despulpado'], ['seco', 'Seco']];
 // Standard empty sack. Sent with every reception that records the
@@ -122,7 +122,8 @@ export async function fincaRecepcionesView() {
     grossInput.classList.add('bg-cream');
     clear(netNote);
     netNote.append(document.createTextNode(
-      `${fmtKg(Number(scaleInput.value))} en balanza − ${sacksInput.value} lonas × ${tareInput.value} kg (${fmtKg(t || 0)}) = ${fmtKg(net)}`));
+      `${fmtKg2(Number(scaleInput.value))} en balanza − ${sacksInput.value} lonas × ${tareInput.value} kg `
+      + `(${fmtKg2(t || 0)}) = ${fmtKg2(net)}`));
     syncBp();
   }
   for (const i of [scaleInput, sacksInput, tareInput]) i.addEventListener('input', syncNet);

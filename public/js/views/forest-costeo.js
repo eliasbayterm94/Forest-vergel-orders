@@ -13,7 +13,7 @@ import { chrome, pageTitle } from './_chrome.js';
 import { toast } from '../ui/toast.js';
 import { withBusy } from '../ui/busy.js';
 import { sortableTable } from '../ui/sortable-table.js';
-import { fmtKg, fmtDate } from '../ui/format.js';
+import { fmtKg, fmtKg2, fmtDate } from '../ui/format.js';
 
 const NF = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 const cop = (n) => (n == null ? '—' : `$ ${NF.format(Math.round(Number(n)))}`);
@@ -29,15 +29,17 @@ export async function forestCosteoView() {
   let year = now.getUTCFullYear();
   let month = now.getUTCMonth() + 1;
 
-  const [reportRes, closuresRes] = await Promise.all([
+  const [reportRes, closuresRes, divRes] = await Promise.all([
     api.lotCostsReport({}).catch(() => ({ lots: [] })),
     api.monthlyClosuresList({}).catch(() => ({ closures: [], ytd: null })),
+    api.lotSourcesList({ divergent: 'true' }).catch(() => ({ divergent_lots: [] })),
   ]);
 
   let lots = (reportRes && reportRes.lots) || [];
   let closures = (closuresRes && closuresRes.closures) || [];
   let ytd = (closuresRes && closuresRes.ytd) || null;
   let monthData = null;
+  const divergent = (divRes && divRes.divergent_lots) || [];
 
   const root = el('div', {});
 
@@ -68,8 +70,54 @@ export async function forestCosteoView() {
     root.append(
       monthSection(),
       ytdSection(ytd, closures),
+      divergenceSection(divergent),
       lotsSection(lots),
     );
+  }
+
+  // ── Divergencia de kg ────────────────────────────────────────
+  // Un bache tiene sus kg digitados; sus fuentes tienen SUS kg. Los dos
+  // caminos de entrada conviven a propósito (crear el bache a mano
+  // sigue funcionando, y "Cereza por procesar" lo crea con los kg de la
+  // selección), así que nada los obliga a coincidir. Cuando no
+  // coinciden, el balance de masas y el costo del bache están contando
+  // cosas distintas, y eso se mira acá.
+  function divergenceSection(rows) {
+    if (!rows || rows.length === 0) {
+      return el('section', { class: 'ctrm-card ctrm-card-pad mt-4' }, [
+        el('p', { class: 'eyebrow text-[10px] mb-1', text: 'Kg que no cuadran' }),
+        el('p', { class: 'text-[12px] text-ok',
+          text: 'Todos los baches con materia registrada cuadran con sus fuentes.' }),
+      ]);
+    }
+    return el('section', { class: 'ctrm-card ctrm-card-pad mt-4 space-y-2' }, [
+      el('p', { class: 'eyebrow text-[10px]', text: 'Kg que no cuadran' }),
+      el('p', { class: 'text-[12px] text-ink-500',
+        text: 'Baches cuyos kg de entrada no coinciden con la suma de su materia. '
+            + 'Si la diferencia es negativa falta registrar materia; si es positiva se registró de más '
+            + 'y el costo del bache quedó repartido sobre kg que no entraron.' }),
+      el('div', { class: 'grid grid-cols-[1fr_6rem_6rem_6rem] gap-2 text-[10px] uppercase tracking-eyebrow text-ink-500 pt-1' }, [
+        el('span', { text: 'Bache' }),
+        el('span', { class: 'text-right', text: 'kg bache' }),
+        el('span', { class: 'text-right', text: 'kg materia' }),
+        el('span', { class: 'text-right', text: 'Diferencia' }),
+      ]),
+      ...rows.map((l) => el('div', {
+        class: 'grid grid-cols-[1fr_6rem_6rem_6rem] gap-2 items-center py-2 border-t border-sand',
+      }, [
+        el('div', { class: 'min-w-0' }, [
+          el('div', { class: 'font-mono text-[12px] text-navy truncate',
+                      text: l.bache_code || l.lot_code || '—' }),
+          el('div', { class: 'text-[10px] text-ink-500',
+                      text: `${l.status || ''} · ${l.processing_stage || ''}` }),
+        ]),
+        el('span', { class: 'font-mono text-[12px] text-right', text: fmtKg2(l.kg_lot) }),
+        el('span', { class: 'font-mono text-[12px] text-right', text: fmtKg2(l.kg_sources) }),
+        el('span', { class: 'font-mono text-[12px] text-right text-crit',
+          text: `${l.diff_kg > 0 ? '+' : ''}${fmtKg2(l.diff_kg)}`
+              + (l.diff_pct != null ? ` (${l.diff_pct > 0 ? '+' : ''}${l.diff_pct}%)` : '') }),
+      ])),
+    ]);
   }
 
   // ── Cierre del mes ───────────────────────────────────────────
