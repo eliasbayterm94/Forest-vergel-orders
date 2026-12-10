@@ -15,6 +15,7 @@ import {
   openLotFormModal, PROCESS_TYPES, STAGE_OPTIONS,
   stageInputLabelOf, stageHintEmpty,
 } from './_lot-form.js';
+import { infusionAmountKg, stageOfLot } from '../infusion.js';
 import {
   NEXT_TRANSITIONS, INPUT_STAGE_DIVISORS, KG_PER_SACO,
   advanceStatus as advanceStatusShared,
@@ -1198,16 +1199,21 @@ function humidityPillKind(h) {
 }
 
 // ───────────────────── helpers ──────────────────────
-// Pill de infusion para mostrar en cards/tablas. Tooltip incluye la
-// cantidad estimada de insumo segun el peso del stage de entrada.
+// Pill de infusion para mostrar en cards/tablas. El tooltip estima el
+// insumo sobre el peso que de verdad toca la infusion: en Honey que
+// entra en cereza, el despulpado (cereza / 2.1).
 function infusionPill(lot) {
   if (!lot.infusion_id || !lot.infusion_pct) return null;
   const name = lot.infusion_name || 'Infusión';
   const pct  = Number(lot.infusion_pct);
-  const baseKg = Number(lot.kg_cherry_input ?? lot.kg_despulpado_input ?? lot.kg_dried_output ?? 0);
-  const insumo = baseKg > 0 ? Math.round(baseKg * pct / 100 * 100) / 100 : 0;
-  const tooltip = baseKg > 0
-    ? `${name} ${pct}% sobre ${fmtKg(baseKg)} → ${fmtKg(insumo)} de insumo`
+  const kgInput = Number(lot.kg_cherry_input ?? lot.kg_despulpado_input ?? lot.kg_dried_output ?? 0);
+  // El % va sobre el peso que de verdad toca la infusión: en Honey
+  // entrando en cereza, el despulpado (cereza / 2.1).
+  const r = infusionAmountKg(kgInput, pct, stageOfLot(lot), lot.process_type);
+  const tooltip = r.kg > 0
+    ? `${name} ${pct}% sobre ${fmtKg(r.base)}`
+      + (r.divided ? ' despulpados (cereza ÷ 2.1)' : '')
+      + ` → ${fmtKg(r.kg)} de insumo`
     : `${name} ${pct}%`;
   return el('span', {
     class: 'ctrm-pill',

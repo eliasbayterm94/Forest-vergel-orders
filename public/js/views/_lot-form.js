@@ -21,6 +21,7 @@ import { createCombobox, createMultiCombobox } from '../ui/combobox.js';
 import { fmtKg, fmtDate } from '../ui/format.js';
 import { withBusy } from '../ui/busy.js';
 import { api } from '../api.js';
+import { infusionAmountKg } from '../infusion.js';
 import { INPUT_STAGE_DIVISORS } from './_bache-actions.js';
 
 export const PROCESS_TYPES = ['Natural', 'Honey', 'Lavado'];
@@ -121,7 +122,11 @@ export function openLotFormModal(opts = {}) {
         el('option', { value: '', disabled: true, selected: true }, ['Selecciona proceso...']),
         ...PROCESS_TYPES.map((p) => el('option', { value: p }, [p])),
       ]);
-      procSelect.addEventListener('change', () => maybeRefreshCandidates());
+      procSelect.addEventListener('change', () => {
+        maybeRefreshCandidates();
+        // El proceso decide sobre qué peso va el % de infusión.
+        refreshInfusionHint();
+      });
 
       // Tipo de café — segmented control. min-w-0 + text wrap por si la
       // pantalla es muy angosta (mobile <340px) para no desbordar la card.
@@ -162,6 +167,8 @@ export function openLotFormModal(opts = {}) {
         });
         kgLabelEl.textContent = stageInputLabelOf(chosenStage);
         recomputeGreen();
+        // La etapa también decide la base del % de infusión.
+        refreshInfusionHint();
       }
 
       const startInput = el('input', {
@@ -289,25 +296,28 @@ export function openLotFormModal(opts = {}) {
       let chosenInfusion = null;
       const infusionPctInput = el('input', {
         type: 'number', min: '0.5', step: '0.5', max: '100',
-        placeholder: '% sobre el peso de entrada',
+        placeholder: '% sobre el peso del café',
         class: 'ctrm-input mono',
       });
       const infusionHint = el('p', { class: 'ctrm-hint mt-1' });
       const refreshInfusionHint = () => {
         const pct = Number(infusionPctInput.value || 0);
-        const base = Number(kgInput.value || 0);
+        // El % va sobre el peso que de verdad toca la infusión: en
+        // Honey entrando en cereza, el despulpado (cereza / 2.1).
+        const r = infusionAmountKg(kgInput.value, pct, chosenStage, procSelect.value);
         if (!chosenInfusion) {
-          infusionHint.textContent = 'Opcional. Si se llena, también pide el % sobre el peso de entrada.';
-        } else if (pct > 0 && base > 0) {
-          const insumo = Math.round((base * pct / 100) * 100) / 100;
-          infusionHint.textContent = `${chosenInfusion.name} ${pct}% sobre ${fmtKg(base)} → ${fmtKg(insumo)} de insumo`;
+          infusionHint.textContent = 'Opcional. Si se llena, también pide el % sobre el peso del café.';
+        } else if (r.kg > 0) {
+          infusionHint.textContent = `${chosenInfusion.name} ${pct}% sobre ${fmtKg(r.base)}`
+            + (r.divided ? ' despulpados (cereza ÷ 2.1)' : '')
+            + ` → ${fmtKg(r.kg)} de insumo`;
         } else {
           infusionHint.textContent = `${chosenInfusion.name}: ingresa el % para ver la cantidad de insumo.`;
         }
       };
       infusionPctInput.addEventListener('input', refreshInfusionHint);
       const infusionWrap = el('div', { hidden: 'true' }, [
-        el('label', { class: 'ctrm-label', text: '% sobre el peso de entrada' }),
+        el('label', { class: 'ctrm-label', text: '% de infusión' }),
         infusionPctInput,
         infusionHint,
       ]);

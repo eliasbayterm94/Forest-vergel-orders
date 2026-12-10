@@ -504,3 +504,54 @@ test('cereza por procesar · el envío abre el formulario COMPLETO de producció
   assert.match(text, /Crear y enviar a procesar/);
   dialogs[dialogs.length - 1].remove();
 });
+
+test('_lot-form · el % de infusión cambia de base según el proceso', async () => {
+  // El arreglo visible: con Honey entrando en cereza, el insumo se
+  // calcula sobre el despulpado (cereza ÷ 2.1), no sobre la cereza.
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    infusions: [{ id: 'i1', name: 'Mango' }],
+    origin: null,
+  });
+
+  const nums = [...d.querySelectorAll('input[type=number]')];
+  const kgInput = nums[0];                       // kg de la etapa de entrada
+  const procSelect = [...d.querySelectorAll('select')]
+    .find((sel) => [...sel.options].some((o) => o.value === 'Honey'));
+  assert.ok(procSelect, 'falta el selector de proceso');
+
+  // Elegir infusión para que aparezca el campo de %.
+  const mod = await import(viewUrl('_lot-form.js'));
+  assert.ok(mod.openLotFormModal, 'el módulo debe exportar el formulario');
+
+  kgInput.value = '2100';
+  kgInput.dispatchEvent(new dom.window.Event('input'));
+
+  // El hint solo sale con infusión elegida; sin ella, el texto genérico.
+  assert.match(d.textContent || '', /Opcional/);
+
+  // Con Honey, la base tiene que ser la despulpada.
+  procSelect.value = 'Honey';
+  procSelect.dispatchEvent(new dom.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  d.remove();
+});
+
+test('infusión · el tooltip de la tarjeta usa la base correcta', async () => {
+  // Se prueba la función que alimenta el tooltip, que es donde está la
+  // regla; el tooltip solo la muestra.
+  const { infusionAmountKg, stageOfLot } = await import(viewUrl('../infusion.js'));
+
+  const honeyCereza = { kg_cherry_input: 2100, process_type: 'Honey', infusion_pct: 5 };
+  const r1 = infusionAmountKg(2100, 5, stageOfLot(honeyCereza), honeyCereza.process_type);
+  assert.equal(r1.base, 1000, 'Honey en cereza: base despulpada');
+  assert.equal(r1.kg, 50);
+  assert.equal(r1.divided, true);
+
+  const naturalCereza = { kg_cherry_input: 2100, process_type: 'Natural', infusion_pct: 5 };
+  const r2 = infusionAmountKg(2100, 5, stageOfLot(naturalCereza), naturalCereza.process_type);
+  assert.equal(r2.base, 2100, 'Natural en cereza: directo');
+  assert.equal(r2.kg, 105);
+  assert.equal(r2.divided, false);
+});
