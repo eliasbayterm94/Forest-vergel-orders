@@ -361,3 +361,12 @@ test('forest-costeo · muestra los baches cuyos kg no cuadran', async () => {
   // Y explica qué significa cada signo, que es lo que permite actuar.
   assert.match(text, /falta registrar materia/);
 });
+
+test('finca-recepciones · cada entrega se puede corregir', async () => {
+  const mod = await import(viewUrl('finca-recepciones.js'));
+  const node = await mod.fincaRecepcionesView({ session: SESSIONS.finca });
+  const text = node.textContent || '';
+  assert.match(text, /Editar/, 'falta el botón de corregir');
+  // El correo sigue estando: el botón nuevo no lo reemplazó.
+  assert.match(text, /Correo/);
+});

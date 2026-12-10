@@ -170,6 +170,7 @@ export const api = {
   costingParamsCreate: (payload) => request('POST', '/api/costing-parameters-create', { body: payload }),
 
   receptionsList:   (query)   => request('GET',  '/api/cherry-receptions-list',   { query }),
+  receptionsUpdate: (payload)  => request('POST', '/api/cherry-receptions-update', { body: payload }),
   receptionsCreate: (payload) => request('POST', '/api/cherry-receptions-create', { body: payload }),
 
   byproductCreate: (payload) => request('POST', '/api/lot-byproducts-create', { body: payload }),
