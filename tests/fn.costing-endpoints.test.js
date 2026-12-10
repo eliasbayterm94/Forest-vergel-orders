@@ -143,6 +143,45 @@ test('proveedores: un admin si puede crear uno propio', async () => {
 });
 
 // ══════════════════════════════════════════════════════════════
+// CAFE PROPIO NO VA A UN POOL
+// ══════════════════════════════════════════════════════════════
+
+test('propio+pool: el endpoint lo rechaza', async () => {
+  // Un pool promedia lo que se PAGO. El propio no lleva precio, asi
+  // que entraba al pool a costo cero y subcosteaba todo lo que saliera
+  // de ahi despues: 1.358.667 COP en un consumo de 2.000 kg.
+  setFake(fixture());
+  const r = parseRes(await recCreate(asFinca({
+    supplier_id: SUP_OWN, received_date: '2026-12-10', entry_stage: 'cereza',
+    kg_gross: 2000, pool_key: 'regional',
+  })));
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'VALIDATION_ERROR');
+  assert.match(r.body.error, /propio no va a un pool/);
+});
+
+test('propio+pool: sin pool el propio pasa normal', async () => {
+  setFake(fixture());
+  const r = parseRes(await recCreate(asFinca({
+    supplier_id: SUP_OWN, received_date: '2026-12-10', entry_stage: 'cereza',
+    kg_gross: 2000,
+  })));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.reception.pool_key, null);
+  assert.equal(r.body.reception.price_per_kg, null);
+});
+
+test('propio+pool: un tercero CON precio si puede ir a un pool', async () => {
+  setFake(fixture());
+  const r = parseRes(await recCreate(asFinca({
+    supplier_id: SUP_MZ, received_date: '2026-12-10', entry_stage: 'cereza',
+    kg_gross: 2000, price_per_kg: 3900, pool_key: 'regional',
+  })));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.reception.pool_key, 'regional');
+});
+
+// ══════════════════════════════════════════════════════════════
 // FRANQUICIA DE FLOTES POR PROVEEDOR (migracion 0054)
 // ══════════════════════════════════════════════════════════════
 

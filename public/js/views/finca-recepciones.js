@@ -199,6 +199,7 @@ export async function fincaRecepcionesView() {
   const poolNewInput = el('input', {
     type: 'text', class: 'ctrm-input mono', placeholder: 'ej: borbon-rosado', hidden: true,
   });
+  const poolNote = el('p', { class: 'text-[11px] text-ink-500 mt-1' });
   poolSelect.addEventListener('change', () => {
     if (poolSelect.value === '__new__') poolNewInput.removeAttribute('hidden');
     else poolNewInput.setAttribute('hidden', 'true');
@@ -257,6 +258,21 @@ export async function fincaRecepcionesView() {
       if (isOwn) w.setAttribute('hidden', 'true'); else w.removeAttribute('hidden');
     }
     if (isOwn) { priceInput.value = ''; discInput.value = ''; }
+
+    // El pool promedia lo que se pagó, así que el café propio no va a
+    // uno. El default de este selector es 'regional', así que sin esto
+    // bastaba olvidar un desplegable para que el propio entrara al pool
+    // a costo cero y subcosteara todo lo que saliera de ahí después.
+    if (isOwn) {
+      poolSelect.value = '';
+      poolSelect.setAttribute('disabled', 'true');
+      poolNewInput.setAttribute('hidden', 'true');
+      clear(poolNote);
+      poolNote.append(document.createTextNode('El café propio no va a un pool: se costea con la tarifa T2.'));
+    } else {
+      poolSelect.removeAttribute('disabled');
+      clear(poolNote);
+    }
     refresh();
   }
   supSelect.addEventListener('change', syncOwn);
@@ -444,7 +460,7 @@ export async function fincaRecepcionesView() {
                 el('label', { class: 'inline-flex items-center' }, [bpEstim, 'Estimados']),
               ]),
             ]),
-            el('div', {}, [labelled('Pool de costo', poolSelect), poolNewInput]),
+            el('div', {}, [labelled('Pool de costo', poolSelect), poolNewInput, poolNote]),
           ]),
           el('details', { class: 'border-t border-sand pt-2' }, [
             el('summary', { class: 'eyebrow text-[10px] cursor-pointer', text: 'Calidad de la entrega (opcional)' }),
@@ -494,6 +510,15 @@ function poolsPanel(pools) {
         ? alertBox('warn', p.is_short
             ? 'Sin saldo: probablemente falta cargar una recepción.'
             : 'Estuvo en negativo en algún momento.')
+        : null,
+      // Recepciones que el pool no puede promediar porque no tienen
+      // precio. Se dejan fuera en vez de entrar a costo cero, pero hay
+      // que arreglarles el pool: el café propio no va a un pool.
+      Number(p.excluded_kg) > 0
+        ? alertBox('warn',
+            `${fmtKg(p.excluded_kg)} sin precio quedaron FUERA de este pool `
+            + `(${(p.excluded_receptions || []).length} recepción(es)). El café propio no va a un pool: `
+            + 'córrigele el pool a "Identificado" o el saldo no cuadra.')
         : null,
     ])),
   ]);

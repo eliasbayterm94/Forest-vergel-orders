@@ -54,16 +54,38 @@ const round2 = (n) => Math.round(Number(n) * 100) / 100;
 function computePoolState({ receptions = [], draws = [] } = {}) {
   const events = [];
 
+  // Receptions a pool cannot price. Reported, never absorbed.
+  const excluded = [];
+
   for (const r of receptions) {
     const kg = Number(r.kg_net);
-    const cop = Number(r.amount_paid_cop);
+    // The raw value is checked BEFORE coercing, because Number(null)
+    // is 0, not NaN — that coercion is exactly how a priceless
+    // reception used to pass as "paid zero".
+    const rawCop = r.amount_paid_cop;
+    const hasAmount = rawCop != null && rawCop !== '' && Number.isFinite(Number(rawCop));
+    const cop = hasAmount ? Number(rawCop) : null;
     if (!Number.isFinite(kg) || kg <= 0) continue;        // nothing usable left after by-product
+
+    // No amount paid means own production: by design it carries no
+    // purchase price and is costed with T2 at dry exit. Letting it into
+    // a purchase pool at zero would drag the average down and undercost
+    // every later draw — 2,000 kg of own cherry in a 8,110 kg pool
+    // moves the average 19.8% and undercosts a 2,000 kg batch by
+    // 1,358,660 COP, with nothing failing. A pool averages what was
+    // PAID; material with no price does not belong in one.
+    if (!hasAmount) {
+      excluded.push({ id: r.id, received_date: r.received_date, kg: round2(kg),
+                      reason: 'no_amount_paid' });
+      continue;
+    }
+
     events.push({
       at: `${String(r.received_date).slice(0, 10)}T00:00:00.000Z`,
       kind: 'reception',
       id: r.id,
       kg,
-      cop: Number.isFinite(cop) ? cop : 0,
+      cop,
     });
   }
 
@@ -142,6 +164,12 @@ function computePoolState({ receptions = [], draws = [] } = {}) {
     // check against avg_cost_per_kg.
     lifetime_avg_cost_per_kg: totalReceivedKg > 0
       ? round4(totalReceivedCop / totalReceivedKg) : null,
+
+    // Receptions left out because the pool cannot price them. Not an
+    // error to swallow: the screen names them so the pool_key gets
+    // corrected, and their kg are NOT counted as pool balance.
+    excluded_receptions: excluded,
+    excluded_kg: round2(excluded.reduce((t, e) => t + e.kg, 0)),
 
     timeline,
   };
