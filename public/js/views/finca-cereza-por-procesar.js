@@ -18,22 +18,31 @@ import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { toast } from '../ui/toast.js';
 import { withBusy } from '../ui/busy.js';
-import { openModal } from '../ui/modal.js';
 import { fmtKg2, fmtDate } from '../ui/format.js';
+import { openLotFormModal } from './_lot-form.js';
 
 const NF_COP = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 const cop = (n) => (n == null ? '—' : `$ ${NF_COP.format(Math.round(Number(n)))}`);
 const STAGE_LABEL = { cereza: 'Cereza', despulpado: 'Despulpado', seco: 'Seco' };
-const PROCESS_TYPES = ['Natural', 'Honey', 'Lavado'];
 
 export async function fincaCerezaPorProcesarView() {
-  const [yardRes, varRes] = await Promise.all([
+  // Lo mismo que carga la pantalla de lotes: el bache tiene que poder
+  // quedar completo de una, sin ir a otra pantalla a terminarlo.
+  const [yardRes, varRes, refsRes, tanksRes, ftypesRes, infRes] = await Promise.all([
     api.yardList({}).catch(() => null),
     api.varieties().catch(() => ({ varieties: [] })),
+    api.references().catch(() => ({ references: [] })),
+    api.fermentationTanksList({}).catch(() => ({ fermentation_tanks: [] })),
+    api.fermentationTypesList({}).catch(() => ({ fermentation_types: [] })),
+    api.infusions().catch(() => ({ infusions: [] })),
   ]);
 
   let yard = yardRes || emptyYard();
   const varieties = (varRes && varRes.varieties) || [];
+  const refs = (refsRes && refsRes.references) || [];
+  const tanks = (tanksRes && tanksRes.fermentation_tanks) || [];
+  const fermTypes = (ftypesRes && ftypesRes.fermentation_types) || [];
+  const infusions = (infRes && infRes.infusions) || [];
 
   // La selección vive acá y sobrevive a los redibujos: id de fila -> kg.
   const picked = new Map();
@@ -140,28 +149,27 @@ export async function fincaCerezaPorProcesarView() {
     const bad = sources.find((s) => !(Number(s.kg) > 0));
     if (bad) { toast('Hay un material con kg en cero', 'warning'); return; }
 
-    const lot = await newLotModal({ stage, total, varieties, count: sources.length });
-    if (!lot) return;
-
-    let created;
-    try {
-      created = await api.lotCreate({ ...lot, processing_stage: stage, kg_input_amount: total });
-    } catch (e) {
-      toast(`No se pudo crear el bache: ${e.message}`, 'error', 8000);
-      return;
-    }
-    const info = created && created.lot;
-    const code = (info && (info.bache_code || info.lot_code)) || lot.bache_code;
-
-    try {
-      const r = await api.yardSend({ production_lot_id: info.id, entry_stage: stage, sources });
-      toast(`Bache ${code} creado con ${fmtKg2(r.kg_total)} de ${r.count} material(es)`, 'success', 6000);
-      for (const w of r.warnings || []) toast(w, 'warning', 10000);
-    } catch (e) {
-      toast(`Bache ${code} creado, pero NO se registró de dónde salió la materia: ${e.message}. `
-          + 'Queda en "baches sin fuente" para completarlo.', 'error', 12000);
-    }
-    await reload();
+    // El formulario completo de producción, sin el campo de origen: la
+    // materia ya está seleccionada, y los kg y la etapa salen de ella.
+    // Así el bache queda al 100% sin ir a otra pantalla.
+    const r = await openLotFormModal({
+      refs, varieties, tanks, fermTypes, infusions,
+      origin: null,
+      prefill: { processing_stage: stage, kg: total, lockStageAndKg: true },
+      title: 'Bache nuevo',
+      submitLabel: 'Crear y enviar a procesar',
+      intro: `${fmtKg2(total)} de ${sources.length} material(es) seleccionado(s). `
+           + 'Los kg y la etapa salen de la selección.',
+      // Se corre después de crear el bache. Si falla, el formulario
+      // avisa y el bache queda listable en "baches sin fuente".
+      onCreated: async (lot) => {
+        const sent = await api.yardSend({
+          production_lot_id: lot.id, entry_stage: stage, sources,
+        });
+        for (const w of sent.warnings || []) toast(w, 'warning', 10000);
+      },
+    });
+    if (r && r.ok) await reload();
   }
 
   async function undo(draw) {
@@ -303,67 +311,8 @@ function recentPanel(draws, onUndo) {
   ]);
 }
 
-// ── Modal de bache nuevo ────────────────────────────────────────────
-// Solo lo que production-lots-create exige. Tanques, tipos de
-// fermentación, ubicaciones y referencia se completan después desde el
-// bache, como ya se puede: duplicar el formulario grande acá sería dos
-// versiones de las mismas validaciones.
-function newLotModal({ stage, total, varieties, count }) {
-  return openModal(({ close }) => {
-    const codeInput = el('input', { type: 'text', class: 'ctrm-input mono', maxlength: '60',
-                                    placeholder: 'ej: 26-345' });
-    const dateInput = el('input', { type: 'date', class: 'ctrm-input', value: todayYmd() });
-    const procSelect = el('select', { class: 'ctrm-select' },
-      PROCESS_TYPES.map((p) => el('option', { value: p, selected: p === 'Natural' }, [p])));
-    const hoursInput = el('input', { type: 'number', min: '0', step: '0.5', class: 'ctrm-input mono', value: '0' });
-    const varSelect = el('select', { class: 'ctrm-select', multiple: true, size: '5' },
-      varieties.map((v) => el('option', { value: v.id }, [v.name])));
-
-    const saveBtn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' }, ['Crear y enviar']);
-    saveBtn.addEventListener('click', () => {
-      const bache_code = codeInput.value.trim();
-      if (!bache_code) { toast('El bache necesita código', 'warning'); return; }
-      const variety_ids = [...varSelect.selectedOptions].map((o) => o.value);
-      if (variety_ids.length === 0) { toast('Elige al menos una variedad', 'warning'); return; }
-      const fermentation_hours = Number(hoursInput.value);
-      if (!Number.isFinite(fermentation_hours) || fermentation_hours < 0) {
-        toast('Las horas de fermentación deben ser 0 o más', 'warning'); return;
-      }
-      close({ bache_code, start_date: dateInput.value, process_type: procSelect.value,
-              fermentation_hours, variety_ids });
-    });
-
-    return el('div', { class: 'space-y-3' }, [
-      el('p', { class: 'text-[12px] text-ink-500',
-        text: `${fmtKg2(total)} de ${count} material(es) en ${STAGE_LABEL[stage] || stage}. `
-            + 'Los kg y la etapa salen de lo que seleccionaste.' }),
-      el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
-        labelled('Código del bache', codeInput),
-        labelled('Fecha de inicio', dateInput),
-        labelled('Proceso', procSelect),
-        labelled('Horas de fermentación', hoursInput),
-      ]),
-      labelled('Variedades', varSelect),
-      el('p', { class: 'text-[11px] text-ink-500',
-        text: 'Tanques, tipos de fermentación y ubicaciones se completan después desde el bache.' }),
-      el('div', { class: 'flex justify-end gap-2 pt-1' }, [
-        el('button', { class: 'ctrm-btn', type: 'button', onClick: () => close(null) }, ['Cancelar']),
-        saveBtn,
-      ]),
-    ]);
-  }, { title: 'Bache nuevo', wide: true });
-}
-
-function labelled(label, control) {
-  return el('div', {}, [el('label', { class: 'ctrm-label', text: label }), control]);
-}
-
 function emptyYard() {
   return { identified: [], own: [], pools: [], misfiled: [], alerts: [], recent_draws: [],
            balance: { kg_gross_received: 0, kg_byproduct: 0, kg_net_received: 0,
                       kg_sent_to_production: 0, kg_on_hand: 0 } };
-}
-
-function todayYmd() {
-  return new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
 }

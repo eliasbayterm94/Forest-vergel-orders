@@ -33,6 +33,15 @@ globalThis.localStorage         = dom.window.localStorage;
 globalThis.sessionStorage       = dom.window.sessionStorage;
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 
+// jsdom no implementa <dialog>.showModal/close, y openModal los llama.
+// Sin esto el modal truena DESPUES de que el test termina y el archivo
+// entero falla por un unhandledRejection.
+if (dom.window.HTMLDialogElement
+    && typeof dom.window.HTMLDialogElement.prototype.showModal !== 'function') {
+  dom.window.HTMLDialogElement.prototype.showModal = function showModal() { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function close() { this.open = false; };
+}
+
 // ── Canned fetch ───────────────────────────────────────────────────
 // Cada endpoint devuelve un shape minimo valido. Si un view necesita
 // algo distinto, lo detectamos cuando truene y agregamos el caso aqui.
@@ -90,6 +99,7 @@ const CANNED = {
     // Inactivo y sin la columna de la 0054, como vuelve si falta migrar.
     { id: 's3', name: 'Viejo', kind: 'third_party', region: null, active: false },
   ] },
+  '/api/infusions-list': { infusions: [{ id: 'i1', name: 'Mango' }] },
   '/api/lot-input-sources-list': { divergent_lots: [
     { id: 'l-menos', bache_code: '26-301', status: 'Drying', start_date: '2026-12-02',
       processing_stage: 'cereza', kg_lot: 2000, kg_sources: 1200, diff_kg: -800, diff_pct: -40 },
@@ -369,4 +379,128 @@ test('finca-recepciones · cada entrega se puede corregir', async () => {
   assert.match(text, /Editar/, 'falta el botón de corregir');
   // El correo sigue estando: el botón nuevo no lo reemplazó.
   assert.match(text, /Correo/);
+});
+
+// ── El formulario de bache compartido ──────────────────────────────
+// El smoke de vistas no abre el modal, así que la extracción a
+// _lot-form.js no quedaría cubierta por nada. Estas pruebas abren el
+// formulario de verdad y verifican que los dos modos pinten lo que
+// deben: con menú de origen (lotes) y sin él, con kg fijos (por
+// procesar).
+
+function openForm(opts) {
+  // openLotFormModal devuelve una promesa que no resuelve hasta que se
+  // cierre: no se espera, se inspecciona el <dialog> que montó.
+  const before = document.querySelectorAll('dialog').length;
+  return import(viewUrl('_lot-form.js')).then((mod) => {
+    mod.openLotFormModal(opts);
+    const dialogs = document.querySelectorAll('dialog');
+    assert.equal(dialogs.length, before + 1, 'el modal debe montarse');
+    return dialogs[dialogs.length - 1];
+  });
+}
+
+test('_lot-form · con menú de origen pinta todos los campos de producción', async () => {
+  const d = await openForm({
+    refs: [{ id: 'r1', name: 'Ref Uno', process_type: 'Natural' }],
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    tanks: [{ id: 't1', name: 'Tanque A' }],
+    fermTypes: [{ id: 'f1', name: 'Aeróbico' }],
+    infusions: [{ id: 'i1', name: 'Mango' }],
+    origin: { pools: [{ pool_key: 'regional' }], receptions: [] },
+  });
+  const text = d.textContent || '';
+  for (const label of [
+    'Código de bache', 'Referencia', 'Proceso', 'Tipo de café',
+    'Fecha de inicio', 'Horas de fermentación', 'Horas de prefermentación',
+    '¿De dónde sale la materia?', 'Variedades', 'Tanques de fermentación',
+    'Tipos de fermentación', 'Infusión', 'Notas', 'Asignar a pedidos',
+  ]) {
+    assert.ok(text.includes(label), `falta el campo "${label}"`);
+  }
+  d.remove();
+});
+
+test('_lot-form · sin origen oculta ese campo y deja el resto', async () => {
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: null,
+    prefill: { processing_stage: 'cereza', kg: 2004, lockStageAndKg: true },
+    title: 'Bache nuevo',
+    submitLabel: 'Crear y enviar',
+    intro: '2.004,00 kg de 2 materiales en Cereza.',
+  });
+  const text = d.textContent || '';
+  // El campo de origen NO está: la materia ya viene seleccionada.
+  assert.ok(!text.includes('¿De dónde sale la materia?'),
+    'con origin null ese campo no debe aparecer');
+  // Pero todo lo demás sí, que es el punto del cambio.
+  for (const label of ['Código de bache', 'Variedades', 'Tanques de fermentación',
+                       'Tipos de fermentación', 'Infusión', 'Asignar a pedidos']) {
+    assert.ok(text.includes(label), `falta el campo "${label}"`);
+  }
+  assert.match(text, /Crear y enviar/);
+  assert.match(text, /2\.004,00 kg de 2 materiales/);
+  d.remove();
+});
+
+test('_lot-form · con kg fijos, los kg no se editan', async () => {
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: null,
+    prefill: { processing_stage: 'cereza', kg: 2004, lockStageAndKg: true },
+  });
+  const nums = [...d.querySelectorAll('input[type=number]')];
+  const locked = nums.filter((i) => i.hasAttribute('readonly'));
+  assert.equal(locked.length, 1, 'solo los kg van bloqueados');
+  assert.equal(locked[0].value, '2004');
+  d.remove();
+});
+
+test('_lot-form · sin prefill los kg se editan normal', async () => {
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+  });
+  const nums = [...d.querySelectorAll('input[type=number]')];
+  assert.equal(nums.filter((i) => i.hasAttribute('readonly')).length, 0,
+    'el formulario de siempre no bloquea nada');
+  d.remove();
+});
+
+test('cereza por procesar · el envío abre el formulario COMPLETO de producción', async () => {
+  // El punto del cambio: el bache queda al 100% sin ir a otra pantalla.
+  const mod = await import(viewUrl('finca-cereza-por-procesar.js'));
+  const node = await mod.fincaCerezaPorProcesarView({ session: SESSIONS.finca });
+
+  // Seleccionar la primera fila con disponible y disparar el envío.
+  const boxes = [...node.querySelectorAll('input[type=checkbox]')]
+    .filter((b) => !b.hasAttribute('disabled'));
+  assert.ok(boxes.length > 0, 'debe haber al menos una fila seleccionable');
+  boxes[0].checked = true;
+  boxes[0].dispatchEvent(new dom.window.Event('change'));
+
+  const sendBtn = [...node.querySelectorAll('button')]
+    .find((b) => (b.textContent || '').includes('Enviar a procesar'));
+  assert.ok(sendBtn, 'falta el botón de enviar');
+  assert.ok(!sendBtn.hasAttribute('disabled'), 'con algo seleccionado debe estar activo');
+
+  const before = document.querySelectorAll('dialog').length;
+  sendBtn.dispatchEvent(new dom.window.Event('click'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  const dialogs = document.querySelectorAll('dialog');
+  assert.equal(dialogs.length, before + 1, 'debe abrirse el formulario');
+  const text = dialogs[dialogs.length - 1].textContent || '';
+
+  // Todo lo de producción, menos el origen de la materia.
+  for (const label of ['Código de bache', 'Referencia', 'Proceso', 'Variedades',
+                       'Tanques de fermentación', 'Tipos de fermentación',
+                       'Horas de prefermentación', 'Infusión', 'Asignar a pedidos']) {
+    assert.ok(text.includes(label), `falta el campo "${label}"`);
+  }
+  assert.ok(!text.includes('¿De dónde sale la materia?'),
+    'la materia ya viene seleccionada: ese campo no va');
+  assert.match(text, /Crear y enviar a procesar/);
+  dialogs[dialogs.length - 1].remove();
 });
