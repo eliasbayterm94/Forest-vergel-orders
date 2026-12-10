@@ -23,6 +23,7 @@ import { withBusy } from '../ui/busy.js';
 import { api } from '../api.js';
 import { infusionAmountKg } from '../infusion.js';
 import { roomForAllocation, sumOtherInputs } from '../allocation.js';
+import { filterOrders, effectiveReferenceId, orderAssignability } from '../order-picker.js';
 import { INPUT_STAGE_DIVISORS } from './_bache-actions.js';
 
 export const PROCESS_TYPES = ['Natural', 'Honey', 'Lavado'];
@@ -357,7 +358,7 @@ export function openLotFormModal(opts = {}) {
 
       // Optional assignments section
       const assignWrap = el('div', { class: 'space-y-1.5' }, [
-        el('p', { class: 'ctrm-hint', text: 'Selecciona referencia + proceso para ver pedidos compatibles.' }),
+        el('p', { class: 'ctrm-hint', text: 'Selecciona el proceso para ver los pedidos compatibles.' }),
       ]);
 
       async function maybeRefreshCandidates() {
@@ -366,22 +367,22 @@ export function openLotFormModal(opts = {}) {
           assignWrap.append(el('p', { class: 'ctrm-hint', text: 'Selecciona proceso para ver pedidos compatibles.' }));
           return;
         }
-        if (!chosenRef) {
-          assignWrap.innerHTML = '';
-          assignWrap.append(el('p', { class: 'ctrm-hint',
-            text: 'Sin referencia: este bache se creará como stock disponible. Asignalo a un pedido más adelante desde la tabla.' }));
-          return;
-        }
+        // Sin referencia ya NO se corta: se traen todos los pedidos del
+        // proceso. La base lo permite desde la migración 0023 — un bache
+        // sin referencia adopta la del primer pedido al que se le asigna
+        // algo —, solo que la pantalla nunca lo expuso y había que saber
+        // la referencia antes de ver un solo pedido.
         try {
           // Trae todos los lots (incluyendo Delivered) para que el
           // remaining_kg del pedido refleje las asignaciones que ya
           // se cubrieron desde lotes pasados.
+          const query = {
+            status: 'Accepted,PartiallyAccepted,InProduction,Completed',
+            process_type: procSelect.value,
+          };
+          if (chosenRef) query.reference_id = chosenRef.id;
           const [r, allLotsRes] = await Promise.all([
-            api.ordersList({
-              status: 'Accepted,PartiallyAccepted,InProduction,Completed',
-              reference_id: chosenRef.id,
-              process_type: procSelect.value,
-            }),
+            api.ordersList(query),
             api.lotsList({}),
           ]);
           const allLots = allLotsRes.lots || [];
@@ -414,20 +415,79 @@ export function openLotFormModal(opts = {}) {
         });
       }
 
+      // Lo que el operario escribió en el buscador. Vive fuera de
+      // renderCandidates para que repintar no lo borre.
+      let orderQuery = '';
+      const orderSearch = el('input', {
+        type: 'search', class: 'ctrm-input', placeholder: 'Buscar pedido, referencia o cliente…',
+      });
+      orderSearch.addEventListener('input', () => {
+        orderQuery = orderSearch.value;
+        renderCandidates();
+      });
+
+      // La referencia a la que ya quedó comprometido el bache: la
+      // elegida arriba, o la del primer pedido con kg escritos. Mezclar
+      // referencias en un bache lo rechaza el trigger, así que la
+      // pantalla lo dice antes de intentarlo.
+      function currentAllocations() {
+        const m = new Map();
+        for (const [oid, inp] of assignmentInputs) m.set(oid, Number(inp.value || 0));
+        return m;
+      }
+
       function renderCandidates() {
+        const previous = currentAllocations();
         assignWrap.innerHTML = '';
         assignmentInputs.clear();
+
         if (candidateOrders.length === 0) {
-          assignWrap.append(el('p', { class: 'ctrm-hint', text: 'No hay pedidos compatibles con kg disponibles.' }));
+          assignWrap.append(el('p', { class: 'ctrm-hint',
+            text: chosenRef
+              ? 'No hay pedidos de esta referencia con este proceso.'
+              : 'No hay pedidos activos con este proceso.' }));
           return;
         }
-        for (const o of candidateOrders) {
+
+        const refId = effectiveReferenceId({
+          lotReferenceId: chosenRef ? chosenRef.id : null,
+          orders: candidateOrders,
+          allocations: previous,
+        });
+        const refName = refId
+          ? ((candidateOrders.find((x) => x.reference_id === refId) || {}).reference_name
+             || (chosenRef && chosenRef.name) || null)
+          : null;
+
+        // El buscador solo tiene sentido si hay varios de donde escoger.
+        if (candidateOrders.length > 4) assignWrap.append(orderSearch);
+
+        const shown = filterOrders(candidateOrders, orderQuery);
+        if (shown.length === 0) {
+          assignWrap.append(el('p', { class: 'ctrm-hint',
+            text: `Ningún pedido coincide con "${orderQuery}".` }));
+          return;
+        }
+
+        for (const o of shown) {
           const inp = el('input', {
             type: 'number', step: '0.01', min: '0', max: String(o.remaining_kg),
             placeholder: '0',
             class: 'ctrm-input mono w-24 text-right py-1',
           });
           assignmentInputs.set(o.id, inp);
+          // Restaurar lo que ya estaba escrito: repintar por el buscador
+          // o por un cambio de referencia no puede perder la selección.
+          const prev = previous.get(o.id);
+          if (Number(prev) > 0) inp.value = String(prev);
+
+          // Mezclar referencias en un bache lo rechaza el trigger.
+          const can = orderAssignability(o, { effectiveRefId: refId, effectiveRefName: refName });
+          if (!can.assignable) {
+            inp.setAttribute('disabled', 'true');
+            inp.value = '';
+          }
+
           // El disponible casi nunca es redondo. Escribir a mano el
           // número que se ve redondeado es lo que hacía que el backend
           // rechazara la asignación por centavos de kg.
@@ -437,24 +497,44 @@ export function openLotFormModal(opts = {}) {
             onClick: () => {
               const room = roomForOrder(o.id, o.remaining_kg);
               inp.value = room > 0 ? room.toFixed(2) : '0';
+              // Escribir kg especializa el bache: hay que repintar para
+              // bloquear las otras referencias.
+              renderCandidates();
             },
           }, ['Llenar']);
-          assignWrap.append(el('div', { class: 'flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-sand last:border-b-0' }, [
+          if (!can.assignable) fillBtn.setAttribute('disabled', 'true');
+          // Lo mismo al escribir a mano, pero sin repintar en cada tecla.
+          inp.addEventListener('change', () => renderCandidates());
+          assignWrap.append(el('div', {
+            class: 'flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-sand '
+                 + `last:border-b-0${can.assignable ? '' : ' opacity-50'}`,
+          }, [
             el('div', { class: 'min-w-0 flex-1' }, [
               el('div', { class: 'flex items-center gap-2 mb-0.5' }, [
                 el('span', { class: 'ctrm-code', text: o.order_code }),
                 el('span', { class: 'text-[12px] text-ink-700 truncate', text: o.reference_name || '' }),
+                o.client_name
+                  ? el('span', { class: 'text-[11px] text-ink-500 truncate', text: o.client_name })
+                  : null,
               ]),
-              el('div', { class: 'text-[11px] text-ink-500 font-mono' }, [
-                `Aceptado ${fmtKg2(o.kg_green_accepted)} · Asignado ${fmtKg2(o.allocated_kg)} · `,
-                el('strong', { class: 'text-ink-700' }, [`Disponible ${fmtKg2(o.remaining_kg)}`]),
-                ` · Entrega ${fmtDate(o.max_delivery_date)}`,
-              ]),
+              can.assignable
+                ? el('div', { class: 'text-[11px] text-ink-500 font-mono' }, [
+                    `Aceptado ${fmtKg2(o.kg_green_accepted)} · Asignado ${fmtKg2(o.allocated_kg)} · `,
+                    el('strong', { class: 'text-ink-700' }, [`Disponible ${fmtKg2(o.remaining_kg)}`]),
+                    ` · Entrega ${fmtDate(o.max_delivery_date)}`,
+                  ])
+                // El motivo, no solo el bloqueo: sin él la pregunta es
+                // por qué no se puede escribir en esa fila.
+                : el('div', { class: 'text-[11px] text-crit', text: can.reason }),
             ]),
             el('div', { class: 'flex items-center gap-1' }, [inp, fillBtn]),
           ]));
         }
-        assignWrap.append(el('p', { class: 'ctrm-hint mt-2', text: 'Opcional: indica cuántos kg verde de este lote se asignan a cada pedido. Se puede ajustar después.' }));
+        assignWrap.append(el('p', { class: 'ctrm-hint mt-2',
+          text: refName
+            ? `Opcional. Este bache quedó en ${refName}: solo admite pedidos de esa referencia.`
+            : 'Opcional: indica cuántos kg verde se asignan a cada pedido. El bache adopta la '
+              + 'referencia del primero al que le pongas kg.' }));
       }
 
       const body = el('div', { class: 'space-y-3' }, [

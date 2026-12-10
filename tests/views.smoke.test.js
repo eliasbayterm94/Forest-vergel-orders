@@ -555,3 +555,133 @@ test('infusión · el tooltip de la tarjeta usa la base correcta', async () => {
   assert.equal(r2.kg, 105);
   assert.equal(r2.divided, false);
 });
+
+// ── El buscador de pedidos ─────────────────────────────────────────
+// Antes había que elegir la referencia ANTES de ver cualquier pedido.
+// Ahora la lista sale con solo el proceso, y el bache adopta la
+// referencia del primero al que se le pongan kg (migración 0023).
+
+const ORDERS_FIXTURE = [
+  { id: 'o1', order_code: 'FV-0042', reference_id: 'ref-bourbon', reference_name: 'Bourbon Rosado',
+    client_name: 'Nordic Approach', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 500, max_delivery_date: '2027-01-15' },
+  { id: 'o2', order_code: 'FV-0051', reference_id: 'ref-caturra', reference_name: 'Caturra Lote 3',
+    client_name: 'Tim Wendelboe', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 700, max_delivery_date: '2027-01-20' },
+  { id: 'o3', order_code: 'FV-0055', reference_id: 'ref-bourbon', reference_name: 'Bourbon Rosado',
+    client_name: 'Café del Sur', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 300, max_delivery_date: '2027-01-28' },
+  { id: 'o4', order_code: 'FV-0060', reference_id: 'ref-geisha', reference_name: 'Geisha',
+    client_name: 'Oslo Roasters', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 120, max_delivery_date: '2027-02-10' },
+  { id: 'o5', order_code: 'FV-0061', reference_id: 'ref-caturra', reference_name: 'Caturra Lote 3',
+    client_name: 'Tim Wendelboe', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 400, max_delivery_date: '2027-02-18' },
+];
+
+async function openFormWithOrders() {
+  const saved = CANNED['/api/demand-orders-list'];
+  CANNED['/api/demand-orders-list'] = { orders: ORDERS_FIXTURE, today: '2026-12-10' };
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+  });
+  // Elegir proceso dispara la carga de candidatos.
+  const procSelect = [...d.querySelectorAll('select')]
+    .find((sel) => [...sel.options].some((o) => o.value === 'Natural'));
+  procSelect.value = 'Natural';
+  procSelect.dispatchEvent(new dom.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 0));
+  return { d, restore: () => { CANNED['/api/demand-orders-list'] = saved; d.remove(); } };
+}
+
+test('_lot-form · los pedidos salen SIN elegir referencia', async () => {
+  const { d, restore } = await openFormWithOrders();
+  const text = d.textContent || '';
+  // Esto era lo imposible antes: ver pedidos sin fijar la referencia.
+  for (const code of ['FV-0042', 'FV-0051', 'FV-0055', 'FV-0060', 'FV-0061']) {
+    assert.ok(text.includes(code), `falta el pedido ${code}`);
+  }
+  // Y se ve de qué referencia y de qué cliente es cada uno.
+  assert.match(text, /Bourbon Rosado/);
+  assert.match(text, /Tim Wendelboe/);
+  assert.match(text, /adopta la referencia del primero/);
+  restore();
+});
+
+test('_lot-form · el buscador filtra por código, referencia y cliente', async () => {
+  const { d, restore } = await openFormWithOrders();
+  const search = d.querySelector('input[type=search]');
+  assert.ok(search, 'con 5 pedidos debe aparecer el buscador');
+
+  const find = (q) => {
+    search.value = q;
+    search.dispatchEvent(new dom.window.Event('input'));
+    return d.textContent || '';
+  };
+
+  let t = find('bourbon');
+  assert.ok(t.includes('FV-0042') && t.includes('FV-0055'), 'por referencia');
+  assert.ok(!t.includes('FV-0051'), 'y descarta las otras');
+
+  t = find('wendelboe');
+  assert.ok(t.includes('FV-0051') && t.includes('FV-0061'), 'por cliente');
+  assert.ok(!t.includes('FV-0042'));
+
+  t = find('0060');
+  assert.ok(t.includes('FV-0060'), 'por código');
+  assert.ok(!t.includes('FV-0042'));
+
+  t = find('zzzz');
+  assert.match(t, /Ningún pedido coincide/);
+  restore();
+});
+
+test('_lot-form · al poner kg, las otras referencias se bloquean CON motivo', async () => {
+  const { d, restore } = await openFormWithOrders();
+
+  // El bache necesita kg: "Llenar" reparte sobre el verde esperado, y
+  // sin kg no hay nada que asignar (devuelve 0, que no especializa).
+  const kgInput = d.querySelector('input[type=number]');
+  kgInput.value = '5355';                      // / 7.65 = 700 kg verde
+  kgInput.dispatchEvent(new dom.window.Event('input'));
+
+  // "Llenar" en el pedido de Caturra: el bache queda en Caturra.
+  const fill = [...d.querySelectorAll('button')].filter((b) => b.textContent === 'Llenar');
+  assert.ok(fill.length >= 5, `debe haber un Llenar por fila, vi ${fill.length}`);
+
+  // El de Caturra es el segundo de la lista (FV-0051).
+  fill[1].dispatchEvent(new dom.window.Event('click'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  const text = d.textContent || '';
+  // El motivo del bloqueo, no solo el bloqueo.
+  assert.match(text, /Este bache ya es Caturra Lote 3/);
+  assert.match(text, /quedó en Caturra Lote 3/);
+
+  // Y las filas de otras referencias quedan sin poder escribir.
+  const disabled = [...d.querySelectorAll('input[type=number][disabled]')];
+  assert.ok(disabled.length >= 2,
+    `Bourbon x2 y Geisha deben quedar bloqueados, vi ${disabled.length}`);
+  restore();
+});
+
+test('_lot-form · con pocos pedidos no aparece el buscador', async () => {
+  const saved = CANNED['/api/demand-orders-list'];
+  CANNED['/api/demand-orders-list'] = { orders: ORDERS_FIXTURE.slice(0, 2), today: '2026-12-10' };
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+  });
+  const procSelect = [...d.querySelectorAll('select')]
+    .find((sel) => [...sel.options].some((o) => o.value === 'Natural'));
+  procSelect.value = 'Natural';
+  procSelect.dispatchEvent(new dom.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Un buscador sobre dos filas es ruido.
+  assert.equal(d.querySelector('input[type=search]'), null);
+  assert.match(d.textContent || '', /FV-0042/);
+  CANNED['/api/demand-orders-list'] = saved;
+  d.remove();
+});
