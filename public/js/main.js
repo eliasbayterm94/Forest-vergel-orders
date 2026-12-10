@@ -17,6 +17,7 @@ import { fincaLotsBulkFormView }    from './views/finca-lots-bulk-form.js';
 import { fincaBacheDetailView }     from './views/finca-bache-detail.js';
 import { fincaPuntoFinalView }      from './views/finca-punto-final.js';
 import { fincaRecepcionesView } from './views/finca-recepciones.js';
+import { fincaCerezaPorProcesarView } from './views/finca-cereza-por-procesar.js';
 import { fincaDespachosView }       from './views/finca-despachos.js';
 import { fincaMonitoreoView }       from './views/finca-monitoreo.js';
 import { fincaPlaneacionView }      from './views/finca-planeacion.js';
@@ -48,6 +49,7 @@ defineRoute('/finca/lots-bulk',    { roles: FINCA_OR_ADMIN,  view: fincaLotsBulk
 defineRoute('/finca/bache',        { roles: FINCA_OR_ADMIN,  view: fincaBacheDetailView });
 defineRoute('/finca/tablero',       { roles: FINCA_OR_ADMIN,  view: fincaTableroView });
 defineRoute('/finca/recepciones',  { roles: FINCA_OR_ADMIN,  view: fincaRecepcionesView });
+defineRoute('/finca/por-procesar', { roles: FINCA_OR_ADMIN,  view: fincaCerezaPorProcesarView });
 defineRoute('/finca/punto-final',  { roles: FINCA_OR_ADMIN,  view: fincaPuntoFinalView });
 defineRoute('/finca/despachos',    { roles: FINCA_OR_ADMIN,  view: fincaDespachosView });
 defineRoute('/finca/analytics',    { roles: FINCA_OR_ADMIN,  view: fincaAnalyticsView });

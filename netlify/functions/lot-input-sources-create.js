@@ -2,8 +2,7 @@
 
 const { requireAuth } = require('./_lib/auth');
 const { getSupabase } = require('./_lib/supabase');
-const { getPoolState } = require('./_lib/costingData');
-const { quoteDraw, receptionNetKg, receptionAmountPaid } = require('./_lib/costPool');
+const { resolveInputSource } = require('./_lib/inputSource');
 const { created, badReq, notFound, serverErr, methodNotAllowed, parseJson } = require('./_lib/respond');
 
 /**
@@ -61,64 +60,20 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   if (lotErr) return serverErr('Lookup failed', lotErr.message);
   if (!lot) return notFound('Bache no encontrado');
 
-  let purchase_cost_per_kg = null;
-  let pool_key = null;
-  let reception_id = null;
-  let warning = null;
-
-  if (cost_basis === 'purchase_identified') {
-    reception_id = body.reception_id;
-    if (!reception_id) return badReq('reception_id requerido para compra identificada', 'RECEPTION_REQUIRED');
-
-    const { data: rec, error: recErr } = await sb
-      .from('cherry_receptions')
-      .select('id, reception_code, kg_gross, amount_paid_cop, price_per_kg, discount_pct')
-      .eq('id', reception_id).maybeSingle();
-    if (recErr) return serverErr('Lookup failed', recErr.message);
-    if (!rec) return badReq('Recepción no encontrada', 'RECEPTION_NOT_FOUND');
-    const paid = receptionAmountPaid(rec);
-    if (paid == null) {
-      return badReq(
-        `La recepción ${rec.reception_code} no tiene precio: es café propio, usa cost_basis "own".`,
-        'RECEPTION_HAS_NO_PRICE',
-      );
-    }
-
-    const { data: bps, error: bpErr } = await sb
-      .from('lot_byproducts').select('kg').eq('source_reception_id', reception_id);
-    if (bpErr) return serverErr('Lookup failed', bpErr.message);
-
-    // Cost per NET kg: the whole amount paid divided by the usable
-    // coffee, so the by-product carries none of it.
-    const net = receptionNetKg(rec, bps || []);
-    if (!(net > 0)) {
-      return badReq(`La recepción ${rec.reception_code} no tiene kg netos utilizables.`, 'RECEPTION_NO_NET');
-    }
-    purchase_cost_per_kg = Math.round((Number(paid) / net) * 10000) / 10000;
-
-  } else if (cost_basis === 'purchase_pool') {
-    pool_key = body.pool_key ? String(body.pool_key).trim().toLowerCase() : '';
-    if (!pool_key) return badReq('pool_key requerido para compra por pool', 'POOL_KEY_REQUIRED');
-
-    let state;
-    try { state = await getPoolState(sb, pool_key); }
-    catch (e) { return serverErr('Pool lookup failed', e.message); }
-
-    if (!(Number(state.total_received_kg) > 0)) {
-      return badReq(
-        `El pool "${pool_key}" no tiene ninguna recepción registrada. Registra la recepción primero.`,
-        'POOL_EMPTY',
-      );
-    }
-
-    const quote = quoteDraw(state, kg);
-    purchase_cost_per_kg = quote.cost_per_kg;
-    if (quote.short) {
-      warning = `El pool "${pool_key}" queda en negativo: tiene ${state.kg_on_hand} kg registrados `
-              + `y se consumieron ${kg} kg. Se cobró al último promedio conocido `
-              + `(${quote.cost_per_kg} COP/kg). Revisa si falta cargar una recepción.`;
-    }
+  // El precio congelado y las alertas los resuelve un lib compartido,
+  // porque el envío múltiple desde "Cereza por procesar" usa el mismo
+  // cálculo y tenerlo en dos lugares es como terminan costeando
+  // distinto.
+  const resolved = await resolveInputSource(sb, {
+    cost_basis, reception_id: body.reception_id, pool_key: body.pool_key, kg,
+  });
+  if (!resolved.ok) {
+    return resolved.status === 500
+      ? serverErr('No se pudo resolver la fuente de materia', resolved.message)
+      : badReq(resolved.message, resolved.code);
   }
+  const { reception_id, pool_key, purchase_cost_per_kg } = resolved.fields;
+  const warning = resolved.warning;
 
   const { data, error } = await sb
     .from('lot_input_sources')

@@ -127,6 +127,18 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   const pool_key = body && body.pool_key
     ? String(body.pool_key).trim().toLowerCase().slice(0, 60) || null : null;
 
+  // A pool averages what was PAID. Own production carries no purchase
+  // price by design (T2 applies at dry exit), so putting it in a pool
+  // would drag the average down and undercost every later draw. The
+  // pool screen's default is 'regional', which made this one forgotten
+  // dropdown away.
+  if (pool_key && price_per_kg == null) {
+    errors.push(
+      'El café propio no va a un pool: el pool promedia lo que se pagó, y el propio se costea con '
+      + 'la tarifa T2. Déjalo como "Identificado (sin pool)".',
+    );
+  }
+
   // By-product, optional but validated as a block.
   let bp = null;
   if (body && body.byproduct && body.byproduct.kg != null && body.byproduct.kg !== '') {

@@ -253,3 +253,85 @@ test('monto pagado: NULL solo cuando no hay precio (café propio)', () => {
 test('monto pagado: un cero explícito se respeta, no se re-deriva', () => {
   assert.equal(receptionAmountPaid({ amount_paid_cop: 0, kg_gross: 1000, price_per_kg: 3000 }), 0);
 });
+
+// ══════════════════════════════════════════════════════════════
+// RED DE SEGURIDAD: café propio colado a un pool de compra
+// ══════════════════════════════════════════════════════════════
+//
+// Un pool promedia lo que se PAGÓ. El café propio no lleva precio
+// (se costea con T2 en la salida en seco), así que no pertenece a uno.
+//
+// Era alcanzable con los valores por defecto: el selector de pool de
+// /finca/recepciones viene en 'regional' y syncOwn() ocultaba precio y
+// descuento pero no tocaba el pool. Bastaba olvidar un desplegable.
+//
+// Y Number(null) es 0, no NaN, así que el monto nulo pasaba como
+// "pagó cero" sin que nada fallara.
+
+test('pool: una recepción sin precio NO entra y se reporta', () => {
+  const compras = [
+    { id: 'r1', received_date: '2026-12-01', kg_net: 5000, amount_paid_cop: 15000000 },
+    { id: 'r2', received_date: '2026-12-02', kg_net: 3110, amount_paid_cop: 12850000 },
+  ];
+  const sano = computePoolState({ receptions: compras, draws: [] });
+  assert.equal(sano.avg_cost_per_kg, 3434.0321);
+  assert.equal(sano.excluded_kg, 0);
+
+  // null, undefined y cadena vacía: las tres formas en que puede
+  // llegar un monto ausente desde PostgREST o desde la pantalla.
+  for (const ausente of [null, undefined, '']) {
+    const st = computePoolState({
+      receptions: [...compras,
+        { id: 'propio', received_date: '2026-12-03', kg_net: 2000, amount_paid_cop: ausente }],
+      draws: [],
+    });
+    assert.equal(st.avg_cost_per_kg, sano.avg_cost_per_kg,
+      `el promedio no se puede mover con un monto ${String(ausente)}`);
+    assert.equal(st.kg_on_hand, sano.kg_on_hand, 'sus kg NO son saldo del pool');
+    assert.equal(st.excluded_kg, 2000);
+    assert.equal(st.excluded_receptions.length, 1);
+    assert.equal(st.excluded_receptions[0].reason, 'no_amount_paid');
+  }
+});
+
+test('pool: un monto de CERO real sí entra', () => {
+  // Una compra regalada es un hecho, no un hueco. Distinguirlo de
+  // "sin precio" es justamente lo que estaba roto.
+  const st = computePoolState({
+    receptions: [
+      { id: 'r1', received_date: '2026-12-01', kg_net: 5000, amount_paid_cop: 15000000 },
+      { id: 'regalo', received_date: '2026-12-02', kg_net: 1000, amount_paid_cop: 0 },
+    ],
+    draws: [],
+  });
+  assert.equal(st.excluded_kg, 0, 'un cero real no se excluye');
+  assert.equal(st.kg_on_hand, 6000);
+  assert.equal(st.avg_cost_per_kg, 2500);
+});
+
+test('pool: el subcosteo que esto evitaba, en pesos', () => {
+  const compras = [
+    { id: 'r1', received_date: '2026-12-01', kg_net: 5000, amount_paid_cop: 15000000 },
+    { id: 'r2', received_date: '2026-12-02', kg_net: 3110, amount_paid_cop: 12850000 },
+  ];
+  const draws = [{ id: 'd1', drawn_at: '2026-12-04T10:00:00Z', kg: 2000 }];
+
+  const conPropio = computePoolState({
+    receptions: [...compras,
+      { id: 'propio', received_date: '2026-12-03', kg_net: 2000, amount_paid_cop: null }],
+    draws,
+  });
+  const soloCompras = computePoolState({ receptions: compras, draws });
+
+  // Mismo costo cobrado en los dos: el propio ya no diluye nada.
+  assert.equal(conPropio.total_drawn_cop, soloCompras.total_drawn_cop);
+  // El pool cobra con precisión completa (copOnHand/kgOnHand), no con
+  // el promedio ya redondeado: 2000 x 27.850.000/8.110.
+  assert.equal(soloCompras.total_drawn_cop, 6868064.12);
+
+  // Antes del arreglo el promedio caía a 2754.6983 y ese mismo consumo
+  // de 2.000 kg se cobraba 5.509.396,64 — 1.358.667,48 COP por debajo.
+  const diluido = Math.round(2000 * (27850000 / 10110) * 100) / 100;
+  assert.equal(diluido, 5509396.64);
+  assert.equal(Math.round((soloCompras.total_drawn_cop - diluido) * 100) / 100, 1358667.48);
+});

@@ -6,6 +6,15 @@ const NF_KG = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 export const fmtKg     = (n) => `${NF_KG.format(Math.round(Number(n || 0)))} kg`;
 export const fmtNumber = (n) => NF_KG.format(Math.round(Number(n || 0)));
 
+// fmtKg redondea a kg enteros, que está bien para una lista pero NO
+// para una cadena de pesos que tiene que cuadrar: 12.450 − 981 da
+// 11.469, no 11.470. Donde el número se resta contra otro, se usa este.
+// fmtKg se deja intacto a propósito: lo usa toda la app.
+const NF_KG2 = new Intl.NumberFormat('es-CO', {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+export const fmtKg2 = (n) => `${NF_KG2.format(Number(n || 0))} kg`;
+
 export const INTENSITY_LABEL = {
   media:    'Media',
   alta:     'Alta',

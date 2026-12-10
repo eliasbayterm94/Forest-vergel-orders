@@ -90,6 +90,52 @@ const CANNED = {
     // Inactivo y sin la columna de la 0054, como vuelve si falta migrar.
     { id: 's3', name: 'Viejo', kind: 'third_party', region: null, active: false },
   ] },
+  '/api/lot-input-sources-list': { divergent_lots: [
+    { id: 'l-menos', bache_code: '26-301', status: 'Drying', start_date: '2026-12-02',
+      processing_stage: 'cereza', kg_lot: 2000, kg_sources: 1200, diff_kg: -800, diff_pct: -40 },
+  ] },
+  '/api/yard-list': {
+    table_missing: false,
+    identified: [
+      { reception_id: 'ri', reception_code: 'REC-0001', received_date: '2026-12-10',
+        entry_stage: 'cereza', supplier_id: 's2', supplier_name: 'Manzanares',
+        kg_net: 900, kg_drawn: 400, kg_available: 500, overdrawn: false,
+        hours_waiting: 8, aging: false, aging_limit: 24,
+        cost_per_kg: 4333.3333, cost_basis: 'purchase_identified' },
+      // Sobregirada: el disponible queda NEGATIVO a proposito.
+      { reception_id: 'rx', reception_code: 'REC-0007', received_date: '2026-12-08',
+        entry_stage: 'cereza', supplier_id: 's2', supplier_name: 'Manzanares',
+        kg_net: 500, kg_drawn: 600, kg_available: -100, overdrawn: true,
+        hours_waiting: 57, aging: true, aging_limit: 24,
+        cost_per_kg: 3900, cost_basis: 'purchase_identified' },
+    ],
+    own: [
+      { reception_id: 'ro', reception_code: 'REC-0003', received_date: '2026-12-10',
+        entry_stage: 'cereza', supplier_id: 's1', supplier_name: 'El Vergel',
+        kg_net: 300, kg_drawn: 0, kg_available: 300, overdrawn: false,
+        hours_waiting: 8, aging: false, aging_limit: 24,
+        cost_per_kg: null, cost_basis: 'own' },
+    ],
+    pools: [
+      { pool_key: 'regional', kg_available: 1350.2, total_received_kg: 8110,
+        total_drawn_kg: 6759.8, cost_per_kg: 3434.0321, cost_basis: 'purchase_pool',
+        is_short: false, went_negative: false, excluded_kg: 0, excluded_receptions: [] },
+    ],
+    misfiled: [],
+    balance: { kg_gross_received: 12450, kg_byproduct: 980.5, kg_net_received: 11469.5,
+               kg_sent_to_production: 8200, kg_sent_identified: 1440.2,
+               kg_sent_from_pools: 6759.8, kg_on_hand: 3269.5,
+               kg_pooled_net: 8110, kg_misfiled: 0 },
+    alerts: [
+      { kind: 'aging', reception_code: 'REC-0007',
+        message: 'REC-0007 lleva 57 h en cereza sin procesar (umbral 24 h) y tiene 0 kg sin mandar.' },
+    ],
+    recent_draws: [
+      { id: 'd1', production_lot_id: 'l1', lot_code: '26-344', origin: 'REC-0001',
+        kg: 400, entry_stage: 'cereza', cost_basis: 'purchase_identified',
+        drawn_at: '2026-12-10T12:00:00Z' },
+    ],
+  },
   '/api/cost-pools-list': { pools: [
     { pool_key: 'regional', kg_on_hand: 920, cop_on_hand: 2850000, avg_cost_per_kg: 3097.83,
       total_received_kg: 1000, total_drawn_kg: 80, is_short: false, went_negative: false },
@@ -175,6 +221,7 @@ const VIEW_CASES = [
   { file: 'finca-lots-bulk-form.js', fn: 'fincaLotsBulkFormView', session: SESSIONS.finca },
   { file: 'finca-punto-final.js',  fn: 'fincaPuntoFinalView',  session: SESSIONS.finca },
   { file: 'finca-recepciones.js',  fn: 'fincaRecepcionesView', session: SESSIONS.finca },
+  { file: 'finca-cereza-por-procesar.js', fn: 'fincaCerezaPorProcesarView', session: SESSIONS.finca },
   { file: 'finca-despachos.js',    fn: 'fincaDespachosView',   session: SESSIONS.finca },
   { file: 'finca-monitoreo.js',    fn: 'fincaMonitoreoView',   session: SESSIONS.finca },
   { file: 'finca-cola.js',         fn: 'fincaColaView',        session: SESSIONS.finca },
@@ -236,4 +283,81 @@ test('finca-recepciones · pinta la cadena de pesaje y el selector kg/%', async 
 
   // Y cada recepción registrada ofrece abrir el borrador de correo.
   assert.match(text, /Correo/, 'falta el botón de borrador de correo');
+});
+
+test('cereza por procesar · balance, tres cajas y sobregiro visible', async () => {
+  const mod = await import(viewUrl('finca-cereza-por-procesar.js'));
+  const node = await mod.fincaCerezaPorProcesarView({ session: SESSIONS.finca });
+  const text = node.textContent || '';
+
+  // El balance, con la identidad que no se puede romper.
+  assert.match(text, /Balance de masas/);
+  assert.match(text, /11\.469,50/, 'recibido neto');
+  assert.match(text, /3\.269,50/, 'sin procesar');
+
+  // Las tres cajas, separadas porque cada una se costea distinto.
+  assert.match(text, /Identificadas/);
+  assert.match(text, /Pools/);
+  assert.match(text, /Propio/);
+  assert.match(text, /promedio ponderado/, 'el pool explica de dónde sale su costo');
+  assert.match(text, /tarifa T2/, 'el propio explica que lo paga T2');
+
+  // El sobregiro se ve, no se esconde.
+  assert.match(text, /Sobregirada/);
+  assert.match(text, /REC-0007/);
+
+  // Y se puede deshacer un envío.
+  assert.match(text, /Últimos envíos/);
+  assert.match(text, /Deshacer/);
+});
+
+test('cereza por procesar · una fila sin disponible no se puede seleccionar', async () => {
+  // REC-0007 está sobregirada (disponible -100): no hay nada que mandar.
+  const mod = await import(viewUrl('finca-cereza-por-procesar.js'));
+  const node = await mod.fincaCerezaPorProcesarView({ session: SESSIONS.finca });
+  const boxes = [...node.querySelectorAll('input[type=checkbox]')];
+  assert.ok(boxes.length >= 4, `deberia haber una casilla por material, vi ${boxes.length}`);
+  const disabled = boxes.filter((b) => b.hasAttribute('disabled'));
+  assert.ok(disabled.length >= 1, 'la fila sobregirada tiene que estar bloqueada');
+
+  // Los kg solo se editan si la fila está seleccionada.
+  const kgInputs = [...node.querySelectorAll('input[type=number]')];
+  assert.ok(kgInputs.length >= 4);
+  assert.ok(kgInputs.every((i) => i.hasAttribute('disabled')),
+    'sin seleccionar nada, ningún campo de kg debe estar editable');
+});
+
+test('cereza por procesar · el balance CUADRA en pantalla, no solo en los datos', async () => {
+  // fmtKg redondea a kg enteros: el balance mostraba 12.450 − 981 =
+  // 11.470, que no cuadra. En una pantalla de balance de masas los
+  // números tienen que restar bien a la vista, no solo por dentro.
+  const mod = await import(viewUrl('finca-cereza-por-procesar.js'));
+  const node = await mod.fincaCerezaPorProcesarView({ session: SESSIONS.finca });
+  const text = node.textContent || '';
+
+  for (const n of ['12.450,00', '980,50', '11.469,50', '8.200,00', '3.269,50']) {
+    assert.ok(text.includes(n), `el balance debe mostrar ${n} con 2 decimales`);
+  }
+
+  // Y la resta tiene que dar, leyendo lo que está en pantalla.
+  const num = (s) => Number(s.replace(/\./g, '').replace(',', '.'));
+  assert.equal(num('12.450,00') - num('980,50'), num('11.469,50'));
+  assert.equal(num('11.469,50') - num('8.200,00'), num('3.269,50'));
+});
+
+test('forest-costeo · muestra los baches cuyos kg no cuadran', async () => {
+  const mod = await import(viewUrl('forest-costeo.js'));
+  const node = await mod.forestCosteoView({ session: SESSIONS.forest });
+  // La vista llama loadMonth() sin await y pinta después (así ya
+  // estaba): en el navegador se llena un instante después, acá hay que
+  // dejar correr la cola antes de leer el DOM.
+  await new Promise((r) => setTimeout(r, 0));
+  const text = node.textContent || '';
+  assert.match(text, /Kg que no cuadran/);
+  assert.match(text, /26-301/);
+  assert.match(text, /2\.000,00/, 'kg del bache');
+  assert.match(text, /1\.200,00/, 'kg de la materia');
+  assert.match(text, /-800,00/, 'la diferencia, con signo');
+  // Y explica qué significa cada signo, que es lo que permite actuar.
+  assert.match(text, /falta registrar materia/);
 });
