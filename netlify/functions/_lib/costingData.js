@@ -187,6 +187,21 @@ async function getLotInputSources(sb, lotId) {
   return data || [];
 }
 
+/**
+ * Every draw ever recorded, for the yard's balance. Only the fields the
+ * balance needs, so the payload stays small as this table grows.
+ */
+async function listAllDraws(sb) {
+  const { data, error } = await sb
+    .from('lot_input_sources')
+    .select('id, production_lot_id, reception_id, pool_key, kg, entry_stage, cost_basis, drawn_at');
+  if (error) {
+    if (isMissingTable(error)) return { draws: [], table_missing: true };
+    throw new Error(`Draws lookup failed: ${error.message}`);
+  }
+  return { draws: data || [], table_missing: false };
+}
+
 /** The live (non-voided) snapshot of a lot, if it has one. */
 async function getLiveSnapshot(sb, lotId) {
   const { data, error } = await sb
@@ -204,6 +219,7 @@ async function getLiveSnapshot(sb, lotId) {
 
 module.exports = {
   isMissingColumn,
+  listAllDraws,
   isMissingTable,
   getParamsInForce,
   byproductsByReception,

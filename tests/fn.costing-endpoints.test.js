@@ -704,3 +704,381 @@ test('0054 pendiente: el predicado compartido cubre la franquicia', () => {
     ['floater_franchise_pct'],
   ), false);
 });
+
+// ══════════════════════════════════════════════════════════════
+// CEREZA POR PROCESAR (yard-list)
+// ══════════════════════════════════════════════════════════════
+
+const yardList = loadHandler('yard-list');
+
+test('patio: clasifica en las tres cajas y cuadra el balance', async () => {
+  setFake(createFakeSupabase({
+    suppliers: [
+      { id: SUP_OWN, name: 'El Vergel', kind: 'own', active: true },
+      { id: SUP_MZ, name: 'Manzanares', kind: 'third_party', active: true },
+    ],
+    cherry_receptions: [
+      // identificada: 1000 bruto - 100 flotes = 900 netos
+      { id: 'ri', reception_code: 'REC-0001', supplier_id: SUP_MZ, received_date: '2026-12-10',
+        entry_stage: 'cereza', kg_gross: 1000, price_per_kg: 3900, discount_pct: 0,
+        amount_paid_cop: 3900000, pool_key: null },
+      // de pool
+      { id: 'rp', reception_code: 'REC-0002', supplier_id: SUP_MZ, received_date: '2026-12-10',
+        entry_stage: 'cereza', kg_gross: 500, price_per_kg: 3800, discount_pct: 0,
+        amount_paid_cop: 1900000, pool_key: 'regional' },
+      // propia
+      { id: 'ro', reception_code: 'REC-0003', supplier_id: SUP_OWN, received_date: '2026-12-10',
+        entry_stage: 'cereza', kg_gross: 300, price_per_kg: null, discount_pct: 0,
+        amount_paid_cop: null, pool_key: null },
+    ],
+    lot_byproducts: [
+      { id: 'b1', source_reception_id: 'ri', kg: 100, measurement: 'weighed', kind: 'floaters' },
+    ],
+    lot_input_sources: [
+      { id: 'd1', production_lot_id: LOT, reception_id: 'ri', pool_key: null, kg: 400,
+        entry_stage: 'cereza', cost_basis: 'purchase_identified', drawn_at: '2026-12-10T12:00:00Z' },
+    ],
+  }));
+
+  const r = parseRes(await yardList(getAs('finca')));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.table_missing, false);
+
+  assert.equal(r.body.identified.length, 1);
+  assert.equal(r.body.identified[0].reception_code, 'REC-0001');
+  assert.equal(r.body.identified[0].kg_available, 500);
+  assert.equal(r.body.identified[0].supplier_name, 'Manzanares');
+
+  assert.equal(r.body.own.length, 1);
+  assert.equal(r.body.own[0].cost_per_kg, null);
+
+  // La de pool NO sale como fila individual: su saldo lo lleva el pool.
+  assert.ok(!r.body.identified.some((x) => x.reception_code === 'REC-0002'));
+  assert.equal(r.body.pools.length, 1);
+  assert.equal(r.body.pools[0].pool_key, 'regional');
+
+  const b = r.body.balance;
+  assert.equal(b.kg_gross_received, 1800);   // 1000 + 500 + 300
+  assert.equal(b.kg_byproduct, 100);
+  assert.equal(b.kg_net_received, 1700);
+  assert.equal(b.kg_sent_to_production, 400);
+  assert.equal(b.kg_on_hand, 1300);
+  assert.equal(b.kg_on_hand, b.kg_net_received - b.kg_sent_to_production);
+});
+
+test('patio: sin tablas de costeo devuelve vacío, no un error', async () => {
+  // La migración se aplica a mano: la pantalla no puede romperse
+  // porque el SQL no esté corrido.
+  setFake(createFakeSupabase({ suppliers: [] }));
+  const r = parseRes(await yardList(getAs('finca')));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.identified, []);
+  assert.equal(r.body.balance.kg_on_hand, 0);
+});
+
+test('patio: Forest lo puede leer', async () => {
+  setFake(createFakeSupabase({ suppliers: [], cherry_receptions: [] }));
+  assert.equal(parseRes(await yardList(getAs('forest'))).status, 200);
+});
+
+// ══════════════════════════════════════════════════════════════
+// SOBREGIRO EN RECEPCIONES IDENTIFICADAS
+// ══════════════════════════════════════════════════════════════
+//
+// Antes no se validaba NADA: podías consumir 600 kg de una recepción de
+// 500 y el sistema no decía nada. Y como costo/kg = pagado / neto,
+// sobregirar carga MAS costo del que se pagó: costo inventado.
+//
+// Pasa con alerta, no bloquea — la misma política que el pool en
+// negativo, porque el flote a veces es estimado y bloquear un bache por
+// unos kg es como se deja de usar el sistema. Pero ya no en silencio.
+
+function recFixture(extra = {}) {
+  return createFakeSupabase({
+    suppliers: [{ id: SUP_MZ, name: 'Manzanares', kind: 'third_party', active: true }],
+    production_lots: [{ id: LOT, bache_code: '26-300', status: 'InFermentation' }],
+    cherry_receptions: [
+      { id: 'ri', reception_code: 'REC-0001', supplier_id: SUP_MZ, received_date: '2026-12-10',
+        entry_stage: 'cereza', kg_gross: 1000, price_per_kg: 3900, discount_pct: 0,
+        amount_paid_cop: 3900000, pool_key: null },
+    ],
+    lot_byproducts: [
+      { id: 'b1', source_reception_id: 'ri', kg: 100, measurement: 'weighed', kind: 'floaters' },
+    ],
+    lot_input_sources: [],
+    ...extra,
+  });
+}
+
+test('sobregiro: consumir más de lo disponible avisa y dice el costo inventado', async () => {
+  setFake(recFixture());
+  const r = parseRes(await srcCreate(asFinca({
+    production_lot_id: LOT, cost_basis: 'purchase_identified', reception_id: 'ri',
+    kg: 1000, entry_stage: 'cereza',
+  })));
+  // Pasa: no bloquea.
+  assert.equal(r.status, 201);
+  assert.ok(r.body.warning, 'tiene que avisar');
+  assert.match(r.body.warning, /Sobregiro en REC-0001/);
+  assert.match(r.body.warning, /quedaban 900 kg/);
+  assert.match(r.body.warning, /100 kg de más/);
+  // 100 kg de más x 4333.3333 COP/kg = 433.333,33 COP inventados.
+  assert.match(r.body.warning, /433\.333,33 COP/);
+});
+
+test('sobregiro: cuenta los consumos previos de esa recepción', async () => {
+  setFake(recFixture({
+    lot_input_sources: [
+      { id: 'd0', production_lot_id: LOT, reception_id: 'ri', pool_key: null, kg: 850,
+        entry_stage: 'cereza', cost_basis: 'purchase_identified', drawn_at: '2026-12-10T10:00:00Z' },
+    ],
+  }));
+  const r = parseRes(await srcCreate(asFinca({
+    production_lot_id: LOT, cost_basis: 'purchase_identified', reception_id: 'ri',
+    kg: 100, entry_stage: 'cereza',
+  })));
+  assert.equal(r.status, 201);
+  // Quedaban 50, se piden 100 -> 50 de más.
+  assert.match(r.body.warning, /quedaban 50 kg/);
+  assert.match(r.body.warning, /50 kg de más/);
+});
+
+test('sobregiro: consumir justo lo disponible NO avisa', async () => {
+  setFake(recFixture());
+  const r = parseRes(await srcCreate(asFinca({
+    production_lot_id: LOT, cost_basis: 'purchase_identified', reception_id: 'ri',
+    kg: 900, entry_stage: 'cereza',
+  })));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.warning, null, 'exacto no es sobregiro');
+});
+
+test('sobregiro: un consumo parcial normal no avisa', async () => {
+  setFake(recFixture());
+  const r = parseRes(await srcCreate(asFinca({
+    production_lot_id: LOT, cost_basis: 'purchase_identified', reception_id: 'ri',
+    kg: 400, entry_stage: 'cereza',
+  })));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.warning, null);
+  // Y el precio queda congelado al costo por kg NETO.
+  assert.equal(Number(r.body.input_source.purchase_cost_per_kg), 4333.3333);
+});
+
+// ══════════════════════════════════════════════════════════════
+// ENVIO MULTIPLE A PRODUCCION
+// ══════════════════════════════════════════════════════════════
+
+const yardSend = loadHandler('yard-send-to-production');
+
+function sendFixture(extra = {}) {
+  return createFakeSupabase({
+    suppliers: [
+      { id: SUP_MZ, name: 'Manzanares', kind: 'third_party', active: true },
+      { id: SUP_OWN, name: 'El Vergel', kind: 'own', active: true },
+    ],
+    production_lots: [{ id: LOT, bache_code: '26-300', status: 'InFermentation',
+                        processing_stage: 'cereza' }],
+    cherry_receptions: [
+      { id: 'ri', reception_code: 'REC-0001', supplier_id: SUP_MZ, received_date: '2026-12-10',
+        entry_stage: 'cereza', kg_gross: 1000, price_per_kg: 3900, discount_pct: 0,
+        amount_paid_cop: 3900000, pool_key: null },
+      { id: 'rp', reception_code: 'REC-0002', supplier_id: SUP_MZ, received_date: '2026-12-10',
+        entry_stage: 'cereza', kg_gross: 2000, price_per_kg: 3000, discount_pct: 0,
+        amount_paid_cop: 6000000, pool_key: 'regional' },
+    ],
+    lot_byproducts: [
+      { id: 'b1', source_reception_id: 'ri', kg: 100, measurement: 'weighed', kind: 'floaters' },
+    ],
+    lot_input_sources: [],
+    ...extra,
+  });
+}
+
+test('envío: varios materiales en una sola operación', async () => {
+  setFake(sendFixture());
+  const r = parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'cereza',
+    sources: [
+      { cost_basis: 'purchase_identified', reception_id: 'ri', kg: 400 },
+      { cost_basis: 'purchase_pool', pool_key: 'regional', kg: 600 },
+      { cost_basis: 'own', kg: 200 },
+    ],
+  })));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.count, 3);
+  assert.equal(r.body.kg_total, 1200);
+
+  const byBasis = Object.fromEntries(r.body.input_sources.map((s) => [s.cost_basis, s]));
+  // Identificada: pagado / neto = 3.900.000 / 900
+  assert.equal(Number(byBasis.purchase_identified.purchase_cost_per_kg), 4333.3333);
+  // Pool: promedio ponderado = 6.000.000 / 2000
+  assert.equal(Number(byBasis.purchase_pool.purchase_cost_per_kg), 3000);
+  // Propia: sin precio, la paga T2 en la salida en seco.
+  assert.equal(byBasis.own.purchase_cost_per_kg, null);
+});
+
+test('envío: si UNA fuente falla no entra NINGUNA', async () => {
+  // Media selección registrada sería peor que ninguna: el balance
+  // cuadraría con un consumo que nadie quiso.
+  const fake = sendFixture();
+  setFake(fake);
+  const r = parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'cereza',
+    sources: [
+      { cost_basis: 'purchase_identified', reception_id: 'ri', kg: 400 },
+      { cost_basis: 'purchase_identified', reception_id: 'no-existe', kg: 100 },
+    ],
+  })));
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'RECEPTION_NOT_FOUND');
+  assert.match(r.body.error, /material 2 de 2/);
+  assert.equal(fake._db.lot_input_sources.length, 0, 'no se insertó nada');
+});
+
+test('envío: si la base rechaza el insert, no queda media selección', async () => {
+  // Las fuentes se insertan en UNA llamada, así que el rechazo deja la
+  // tabla intacta. Se reporta como error, no como éxito parcial.
+  const fake = sendFixture();
+  setFake(fake);
+  fake.failOnInsert('lot_input_sources', 'insert rechazado');
+  const r = parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'cereza',
+    sources: [
+      { cost_basis: 'purchase_identified', reception_id: 'ri', kg: 400 },
+      { cost_basis: 'own', kg: 100 },
+    ],
+  })));
+  assert.equal(r.status, 500);
+  assert.equal(fake._db.lot_input_sources.length, 0);
+});
+
+test('envío: no se pueden mezclar etapas de entrada', async () => {
+  setFake(sendFixture());
+  const r = parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'cereza',
+    sources: [
+      { cost_basis: 'purchase_identified', reception_id: 'ri', kg: 400, entry_stage: 'cereza' },
+      { cost_basis: 'own', kg: 100, entry_stage: 'seco' },
+    ],
+  })));
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'MIXED_ENTRY_STAGES');
+});
+
+test('envío: la etapa tiene que ser la del bache', async () => {
+  // Si no, el rendimiento esperado del bache sale con el divisor
+  // equivocado.
+  setFake(sendFixture());
+  const r = parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'seco',
+    sources: [{ cost_basis: 'own', kg: 100 }],
+  })));
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'STAGE_MISMATCH');
+});
+
+test('envío: las alertas vienen una por material', async () => {
+  setFake(sendFixture());
+  const r = parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'cereza',
+    sources: [
+      { cost_basis: 'purchase_identified', reception_id: 'ri', kg: 1000 },   // 900 netos
+      { cost_basis: 'purchase_pool', pool_key: 'regional', kg: 5000 },        // 2000 en pool
+    ],
+  })));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.warnings.length, 2);
+  assert.ok(r.body.warnings.some((w) => /Sobregiro en REC-0001/.test(w)));
+  assert.ok(r.body.warnings.some((w) => /queda en negativo/.test(w)));
+});
+
+test('envío: valida selección vacía y bache inexistente', async () => {
+  setFake(sendFixture());
+  assert.equal(parseRes(await yardSend(asFinca({
+    production_lot_id: LOT, entry_stage: 'cereza', sources: [],
+  }))).body.code, 'NO_SOURCES');
+  assert.equal(parseRes(await yardSend(asFinca({
+    production_lot_id: 'no-existe', entry_stage: 'cereza',
+    sources: [{ cost_basis: 'own', kg: 10 }],
+  }))).status, 404);
+});
+
+test('envío: un rol de Forest no puede mandar material', async () => {
+  // Forest ve el balance; el Vergel es quien manda a procesar.
+  setFake(sendFixture());
+  const r = await yardSend(postEvent({
+    production_lot_id: LOT, entry_stage: 'cereza',
+    sources: [{ cost_basis: 'own', kg: 10 }],
+  }, { role: 'forest' }));
+  assert.equal(parseRes(r).status, 403);
+});
+
+// ══════════════════════════════════════════════════════════════
+// DESHACER UN CONSUMO
+// ══════════════════════════════════════════════════════════════
+
+const srcDelete = loadHandler('lot-input-sources-delete');
+
+test('deshacer: devuelve los kg al disponible', async () => {
+  const fake = createFakeSupabase({
+    production_lots: [{ id: LOT, bache_code: '26-300', status: 'InFermentation' }],
+    lot_input_sources: [
+      { id: 'd1', production_lot_id: LOT, reception_id: 'ri', pool_key: null, kg: 400,
+        entry_stage: 'cereza', cost_basis: 'purchase_identified' },
+    ],
+    lot_cost_snapshots: [],
+  });
+  setFake(fake);
+  const r = parseRes(await srcDelete(asFinca({ id: 'd1' })));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.kg_restored, 400);
+  assert.equal(fake._db.lot_input_sources.length, 0);
+});
+
+test('deshacer: bloqueado si el bache ya tiene costo congelado', async () => {
+  // El snapshot se calculó con esta materia, y los snapshots no se
+  // tocan. Primero se anula el costo, después se corrige la materia.
+  const fake = createFakeSupabase({
+    production_lots: [{ id: LOT, bache_code: '26-300', status: 'Ready' }],
+    lot_input_sources: [
+      { id: 'd1', production_lot_id: LOT, reception_id: 'ri', pool_key: null, kg: 400,
+        entry_stage: 'cereza', cost_basis: 'purchase_identified' },
+    ],
+    lot_cost_snapshots: [
+      { id: 's1', production_lot_id: LOT, voided_at: null, total_cost_cop: 1000000 },
+    ],
+  });
+  setFake(fake);
+  const r = parseRes(await srcDelete(asFinca({ id: 'd1' })));
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'LOT_ALREADY_COSTED');
+  assert.equal(fake._db.lot_input_sources.length, 1, 'no se borró nada');
+});
+
+test('deshacer: un snapshot ANULADO no bloquea', async () => {
+  const fake = createFakeSupabase({
+    production_lots: [{ id: LOT, bache_code: '26-300', status: 'Drying' }],
+    lot_input_sources: [
+      { id: 'd1', production_lot_id: LOT, reception_id: 'ri', pool_key: null, kg: 400,
+        entry_stage: 'cereza', cost_basis: 'purchase_identified' },
+    ],
+    lot_cost_snapshots: [
+      { id: 's1', production_lot_id: LOT, voided_at: '2026-12-10T10:00:00Z' },
+    ],
+  });
+  setFake(fake);
+  assert.equal(parseRes(await srcDelete(asFinca({ id: 'd1' }))).status, 200);
+});
+
+test('deshacer: valida id y consumo inexistente', async () => {
+  setFake(createFakeSupabase({ lot_input_sources: [] }));
+  assert.equal(parseRes(await srcDelete(asFinca({}))).body.code, 'ID_REQUIRED');
+  assert.equal(parseRes(await srcDelete(asFinca({ id: 'no-existe' }))).status, 404);
+});
+
+test('deshacer: Forest no puede', async () => {
+  setFake(createFakeSupabase({ lot_input_sources: [] }));
+  const r = await srcDelete(postEvent({ id: 'd1' }, { role: 'forest' }));
+  assert.equal(parseRes(r).status, 403);
+});

@@ -159,6 +159,9 @@ export const api = {
   digestTrigger: () => request('POST', '/api/weekly-digest-trigger'),
 
   // ── Costeo de lotes (migraciones 0051/0052) ──────────────────
+  yardList:        (query)   => request('GET',  '/api/yard-list',        { query }),
+  yardSend:        (payload)  => request('POST', '/api/yard-send-to-production', { body: payload }),
+  lotSourcesDelete:(payload)  => request('POST', '/api/lot-input-sources-delete', { body: payload }),
   suppliersList:   (query)   => request('GET',  '/api/suppliers-list',   { query }),
   suppliersCreate: (payload) => request('POST', '/api/suppliers-create', { body: payload }),
   suppliersUpdate: (payload) => request('POST', '/api/suppliers-update', { body: payload }),
