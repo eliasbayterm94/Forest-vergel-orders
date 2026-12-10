@@ -224,14 +224,140 @@ test('editar: los flotes no pueden ser todo lo que llegó', async () => {
   assert.match(r.body.error, /no quedaría café usable/);
 });
 
-test('editar: el proveedor y el código no se pueden cambiar', async () => {
+test('editar: el código no se puede cambiar, es la identidad', async () => {
   setFake(fixture());
-  assert.equal(parseRes(await update(asAdmin({
-    id: REC, fields: { supplier_id: SUP_OWN },
-  }))).body.code, 'SUPPLIER_IMMUTABLE');
   assert.equal(parseRes(await update(asAdmin({
     id: REC, fields: { reception_code: 'OTRO' },
   }))).body.code, 'CODE_IMMUTABLE');
+});
+
+// ══════════════════════════════════════════════════════════════
+// CAMBIAR EL PROVEEDOR
+// ══════════════════════════════════════════════════════════════
+//
+// El tipo del proveedor decide el camino de costeo: propio se cuesta
+// con T2 y no lleva precio ni pool; tercero se cuesta al precio pagado.
+// El cambio tiene que venir COMPLETO — quitar el precio en el mismo
+// movimiento — en vez de borrarlo por detrás: un precio que desaparece
+// solo es un dato perdido sin que nadie lo note.
+
+test('proveedor: cambiar a otro tercero conservando el precio', async () => {
+  setFake(fixture({
+    suppliers: [
+      { id: SUP_MZ, name: 'Manzanares', kind: 'third_party', active: true },
+      { id: 'sup-huila', name: 'Huila Sur', kind: 'third_party', active: true },
+    ],
+  }));
+  const r = parseRes(await update(asFinca({ id: REC, fields: { supplier_id: 'sup-huila' } })));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.reception.supplier_id, 'sup-huila');
+  assert.equal(Number(r.body.reception.price_per_kg), 3900);
+});
+
+test('proveedor: pasar a PROPIO exige quitar el precio en el mismo cambio', async () => {
+  setFake(fixture());
+  const solo = parseRes(await update(asFinca({ id: REC, fields: { supplier_id: SUP_OWN } })));
+  assert.equal(solo.status, 409);
+  assert.equal(solo.body.code, 'OWN_SUPPLIER_NO_PRICE');
+  assert.match(solo.body.error, /tarifa T2/);
+
+  // Con el precio quitado en el mismo movimiento, sí pasa.
+  const ok = parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: SUP_OWN, price_per_kg: null },
+  })));
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.reception.supplier_id, SUP_OWN);
+  assert.equal(ok.body.reception.price_per_kg, null);
+});
+
+test('proveedor: pasar a PROPIO exige quitar también el pool', async () => {
+  // Un pool promedia lo que se pagó: el propio no pertenece a uno.
+  setFake(fixture({
+    cherry_receptions: [{
+      id: REC, reception_code: 'REC-0001', supplier_id: SUP_MZ, received_date: '2026-12-10',
+      entry_stage: 'cereza', kg_gross: 1000, price_per_kg: 3900, discount_pct: 0,
+      amount_paid_cop: 3900000, pool_key: 'regional', notes: null,
+      kg_scale_gross: null, sacks_count: null, tare_per_sack_kg: null,
+      cherry_to_pulped_ratio: null, brix_pct: null, ph: null,
+    }],
+    lot_byproducts: [],
+  }));
+  const conPool = parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: SUP_OWN, price_per_kg: null },
+  })));
+  // Lo atrapa la validación compartida, que ya tiene la regla
+  // "pool sin precio" — la misma que impide colar propio a un pool al
+  // crear la recepción.
+  assert.equal(conPool.status, 400);
+  assert.match(conPool.body.error, /propio no va a un pool/);
+
+  const ok = parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: SUP_OWN, price_per_kg: null, pool_key: null },
+  })));
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.reception.pool_key, null);
+});
+
+test('proveedor: pasar de PROPIO a tercero exige poner el precio', async () => {
+  setFake(fixture({
+    cherry_receptions: [{
+      id: REC, reception_code: 'REC-0003', supplier_id: SUP_OWN, received_date: '2026-12-10',
+      entry_stage: 'cereza', kg_gross: 500, price_per_kg: null, discount_pct: 0,
+      amount_paid_cop: null, pool_key: null, notes: null,
+      kg_scale_gross: null, sacks_count: null, tare_per_sack_kg: null,
+      cherry_to_pulped_ratio: null, brix_pct: null, ph: null,
+    }],
+    lot_byproducts: [],
+  }));
+  const sinPrecio = parseRes(await update(asFinca({ id: REC, fields: { supplier_id: SUP_MZ } })));
+  assert.equal(sinPrecio.status, 409);
+  assert.equal(sinPrecio.body.code, 'PRICE_REQUIRED');
+
+  const ok = parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: SUP_MZ, price_per_kg: 4000 },
+  })));
+  assert.equal(ok.status, 200);
+  assert.equal(Number(ok.body.reception.price_per_kg), 4000);
+});
+
+test('proveedor: no se puede poner uno inexistente ni desactivado', async () => {
+  setFake(fixture({
+    suppliers: [
+      { id: SUP_MZ, name: 'Manzanares', kind: 'third_party', active: true },
+      { id: 'sup-off', name: 'Viejo', kind: 'third_party', active: false },
+    ],
+  }));
+  assert.equal(parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: 'no-existe' },
+  }))).body.code, 'SUPPLIER_NOT_FOUND');
+  assert.equal(parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: 'sup-off' },
+  }))).body.code, 'SUPPLIER_INACTIVE');
+  assert.equal(parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: '' },
+  }))).body.code, 'SUPPLIER_REQUIRED');
+});
+
+test('proveedor: cambiarlo en algo ya consumido avisa que el costo no se mueve', async () => {
+  setFake(fixture({
+    suppliers: [
+      { id: SUP_MZ, name: 'Manzanares', kind: 'third_party', active: true },
+      { id: 'sup-huila', name: 'Huila Sur', kind: 'third_party', active: true },
+    ],
+    lot_input_sources: [
+      { id: 'd1', production_lot_id: LOT, reception_id: REC, pool_key: null, kg: 400,
+        entry_stage: 'cereza', cost_basis: 'purchase_identified', drawn_at: '2026-12-11T10:00:00Z' },
+    ],
+  }));
+  // La finca no puede: ya está consumida.
+  assert.equal(parseRes(await update(asFinca({
+    id: REC, fields: { supplier_id: 'sup-huila' },
+  }))).body.code, 'RECEPTION_CONSUMED');
+
+  const r = parseRes(await update(asAdmin({ id: REC, fields: { supplier_id: 'sup-huila' } })));
+  assert.equal(r.status, 200);
+  assert.match(r.body.warning, /Huila Sur/);
+  assert.match(r.body.warning, /NO cambian de camino de costeo/);
 });
 
 test('editar: valida id y recepción inexistente', async () => {

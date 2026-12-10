@@ -35,9 +35,21 @@ const { ok, badReq, notFound, conflict, serverErr, methodNotAllowed, parseJson }
  * consumo desde que ella llegó — es el momento en que empezó a influir
  * en el promedio.
  *
- * Lo que NO se edita: el proveedor. Cambiar de propio a tercero (o al
- * revés) cambia el camino de costeo entero; para eso se anula la
- * recepción y se crea otra.
+ * El proveedor SÍ se puede cambiar, pero cambiar de propio a tercero (o
+ * al revés) cambia el camino de costeo, y con él las reglas de precio y
+ * de pool:
+ *
+ *   propio       → sin precio de compra (lo cobra T2) y sin pool, porque
+ *                  un pool promedia lo que se pagó
+ *   tercero      → con precio de compra obligatorio
+ *
+ * Esas reglas se revisan acá con un mensaje legible antes de que las
+ * rechace el trigger de la base, y se exige que el cambio venga
+ * completo: quitar el precio en el mismo movimiento, no borrarlo en
+ * silencio por detrás.
+ *
+ * Lo único que no se edita es el código de la recepción: es su
+ * identidad.
  */
 exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) => {
   if (event.httpMethod !== 'POST') return methodNotAllowed(['POST']);
@@ -48,13 +60,6 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   if (!id) return badReq('id requerido', 'ID_REQUIRED');
 
   const fields = (body && body.fields) || {};
-  if (fields.supplier_id !== undefined) {
-    return conflict(
-      'El proveedor de una recepción no se puede cambiar: pasar de propio a tercero (o al revés) '
-      + 'cambia cómo se costea todo lo que salga de ella. Anula esta recepción y crea otra.',
-      'SUPPLIER_IMMUTABLE',
-    );
-  }
   if (fields.reception_code !== undefined) {
     return conflict('El código de la recepción no se puede cambiar.', 'CODE_IMMUTABLE');
   }
@@ -93,6 +98,18 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
     );
   }
 
+  // ── El proveedor nuevo, si lo cambian ──────────────────────────────
+  let newSupplier = null;
+  if (fields.supplier_id !== undefined && fields.supplier_id !== current.supplier_id) {
+    if (!fields.supplier_id) return badReq('supplier_id no puede quedar vacío', 'SUPPLIER_REQUIRED');
+    const { data: sup, error: supErr } = await sb
+      .from('suppliers').select('id, name, kind, active').eq('id', fields.supplier_id).maybeSingle();
+    if (supErr) return serverErr('Lookup failed', supErr.message);
+    if (!sup) return badReq('Proveedor no encontrado', 'SUPPLIER_NOT_FOUND');
+    if (!sup.active) return badReq(`El proveedor ${sup.name} está desactivado.`, 'SUPPLIER_INACTIVE');
+    newSupplier = sup;
+  }
+
   // ── Validar el resultado de mezclar, no el parche ──────────────────
   const merged = { ...current };
   for (const k of Object.keys(fields)) {
@@ -101,6 +118,31 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   }
   const v = validateReceptionFields(merged);
   if (!v.ok) return badReq(v.errors.join('; '), 'VALIDATION_ERROR');
+
+  // El tipo del proveedor decide si lleva precio y si puede ir a un
+  // pool. Se exige que el cambio venga completo en vez de borrar el
+  // precio por detrás: un precio que desaparece solo es un dato
+  // perdido sin que nadie lo note.
+  if (newSupplier) {
+    if (newSupplier.kind === 'own') {
+      if (v.values.price_per_kg != null) {
+        return conflict(
+          `${newSupplier.name} es café propio: no lleva precio de compra, lo cobra la tarifa T2. `
+          + 'Quita el precio en el mismo cambio.',
+          'OWN_SUPPLIER_NO_PRICE',
+        );
+      }
+      // El pool no se revisa acá: para llegar hasta este punto el
+      // precio ya tiene que ser nulo, y "pool sin precio" lo rechaza
+      // antes validateReceptionFields, con su propio mensaje.
+    } else if (v.values.price_per_kg == null) {
+      return conflict(
+        `${newSupplier.name} es un tercero: una compra necesita precio por kg. `
+        + 'Pon el precio en el mismo cambio.',
+        'PRICE_REQUIRED',
+      );
+    }
+  }
 
   const bpv = validateByproduct(body && body.byproduct, {
     kg_gross: v.values.kg_gross, entry_stage: v.values.entry_stage,
@@ -116,6 +158,7 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
     discount_pct: v.values.discount_pct,
     pool_key: v.values.pool_key,
   };
+  if (newSupplier) patch.supplier_id = newSupplier.id;
   if (hasWeighingCols) {
     patch.kg_scale_gross = v.values.kg_scale_gross;
     patch.sacks_count = v.values.sacks_count;
@@ -205,8 +248,16 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   // Lo que un admin tiene que saber después de corregir algo ya
   // consumido: el costo de esos baches NO se recalcula.
   let warning = null;
+  if (newSupplier && consumption.consumed) {
+    // El cost_basis de los consumos quedó grabado cuando se mandaron a
+    // procesar: cambiar el proveedor ahora no lo mueve.
+    warning = `Cambiaste el proveedor de una recepción ya consumida a ${newSupplier.name} `
+            + `(${newSupplier.kind === 'own' ? 'propio' : 'tercero'}). Los consumos ya registrados `
+            + `en ${consumption.lot_codes.join(', ')} guardaron su base de costo cuando se mandaron `
+            + 'a procesar, así que NO cambian de camino de costeo. ';
+  }
   if (consumption.consumed) {
-    warning = `Corregiste una recepción ya consumida (${consumption.kg_drawn} kg en `
+    warning = (warning || '') + `Corregiste una recepción ya consumida (${consumption.kg_drawn} kg en `
             + `${consumption.lot_codes.join(', ')}). El precio de esos consumos quedó CONGELADO `
             + 'cuando se mandaron a procesar, así que no se recalculan con los números nuevos.'
             + (consumption.frozen_lots.length > 0

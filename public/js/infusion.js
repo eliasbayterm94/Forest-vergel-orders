@@ -3,9 +3,9 @@
 // El porcentaje se refiere al peso del café que de verdad va a entrar en
 // contacto con la infusión, y eso depende del proceso:
 //
-//   Honey + cereza fresca  →  la cereza se despulpa ANTES de fermentar,
-//                             así que el % va sobre el peso despulpado:
-//                             cereza / 2.1
+//   Honey o Lavado + cereza fresca → la cereza se despulpa ANTES de
+//                             fermentar, así que el % va sobre el peso
+//                             despulpado: cereza / 2.1
 //   Natural + cereza fresca → la cereza fermenta entera, así que el %
 //                             va directo sobre la cereza
 //   Entra ya despulpado o seco → el peso ya es el correcto, directo
@@ -24,6 +24,10 @@
 // este número es para una estimación en pantalla, no para costear.
 export const CHERRY_TO_PULPED_DIVISOR = 2.1;
 
+// Procesos en los que la cereza se despulpa antes de fermentar, así que
+// el % de infusión va sobre el peso despulpado.
+const PULPED_BEFORE_FERMENT = new Set(['Honey', 'Lavado']);
+
 /**
  * El peso sobre el que se aplica el % de infusión.
  *
@@ -36,9 +40,10 @@ export function infusionBaseKg(kgInput, processingStage, processType) {
   const kg = Number(kgInput);
   if (!Number.isFinite(kg) || kg <= 0) return { kg: 0, divided: false };
 
-  // Solo Honey entrando en cereza: en Natural la cereza fermenta
-  // entera, y si entra ya despulpada o seca el peso ya es el bueno.
-  if (processingStage === 'cereza' && processType === 'Honey') {
+  // Honey y Lavado despulpan antes de fermentar; en Natural la cereza
+  // fermenta entera. Y si entra ya despulpada o seca, el peso ya es el
+  // bueno: dividir otra vez sería contarlo dos veces.
+  if (processingStage === 'cereza' && PULPED_BEFORE_FERMENT.has(processType)) {
     return { kg: Math.round((kg / CHERRY_TO_PULPED_DIVISOR) * 100) / 100, divided: true };
   }
   return { kg: Math.round(kg * 100) / 100, divided: false };

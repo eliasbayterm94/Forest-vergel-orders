@@ -47,15 +47,23 @@ test('infusión: si entra ya despulpado o seco, directo aunque sea Honey', async
   }
 });
 
-test('infusión: Lavado se deja DIRECTO por ahora', async () => {
-  // Decisión explícita, no un olvido: solo se pidió el caso Honey.
-  // Lavado también se despulpa antes de fermentar, así que esto
-  // probablemente deba cambiar — pero cambiarlo movería un número que
-  // hoy se muestra, y eso se decide, no se adivina.
-  const { infusionBaseKg } = await import(MOD);
+test('infusión: Lavado entrando en cereza también va sobre el DESPULPADO', async () => {
+  // El lavado también despulpa antes de fermentar, igual que el honey.
+  const { infusionBaseKg, infusionAmountKg } = await import(MOD);
   const b = infusionBaseKg(2100, 'cereza', 'Lavado');
-  assert.equal(b.kg, 2100);
-  assert.equal(b.divided, false);
+  assert.equal(b.kg, 1000);
+  assert.equal(b.divided, true);
+  assert.equal(infusionAmountKg(2100, 5, 'cereza', 'Lavado').kg, 50);
+});
+
+test('infusión: Natural sigue siendo el único que va directo en cereza', async () => {
+  const { infusionBaseKg } = await import(MOD);
+  for (const proc of ['Honey', 'Lavado']) {
+    assert.equal(infusionBaseKg(2100, 'cereza', proc).divided, true, proc);
+  }
+  assert.equal(infusionBaseKg(2100, 'cereza', 'Natural').divided, false);
+  // Un proceso desconocido no se divide: no se adivina.
+  assert.equal(infusionBaseKg(2100, 'cereza', 'Otro').divided, false);
 });
 
 test('infusión: valores inválidos no inventan números', async () => {

@@ -420,7 +420,7 @@ export async function fincaRecepcionesView() {
   // servidor responde 409 y el mensaje dice que hay que pedirle a un
   // admin — esa es la autorización, no un permiso que se adivine acá.
   async function editReception(r) {
-    const changed = await editReceptionModal(r);
+    const changed = await editReceptionModal(r, suppliers);
     if (!changed) return;
     try {
       const res = await api.receptionsUpdate({ id: r.id, ...changed });
@@ -747,7 +747,7 @@ function mailDraftButton(reception, suppliers) {
  * La cadena de pesaje se recalcula igual que al crear: si hay balanza y
  * lonas, los kg de café salen de la resta y no se digitan.
  */
-function editReceptionModal(r) {
+function editReceptionModal(r, suppliers) {
   return openModal(({ close }) => {
     const num = (v) => (v == null || v === '' ? '' : String(v));
 
@@ -781,11 +781,51 @@ function editReceptionModal(r) {
     }
     for (const i of [scaleInput, sacksInput, tareInput]) i.addEventListener('input', syncChain);
 
-    const isOwn = r.price_per_kg == null && r.amount_paid_cop == null;
+    // El tipo del proveedor decide si lleva precio: cambiarlo cambia el
+    // camino de costeo, así que el formulario tiene que mostrar u
+    // ocultar el precio al vuelo y mandar el cambio COMPLETO.
+    const supSelect = el('select', { class: 'ctrm-select' },
+      (suppliers || []).map((x) => el('option', {
+        value: x.id, selected: x.id === r.supplier_id,
+      }, [`${x.name}${x.kind === 'own' ? ' (la finca)' : ''}`])));
+    const supNote = el('p', { class: 'text-[11px] text-ink-500 mt-1' });
+
+    const kindOf = (id) => {
+      const x = (suppliers || []).find((y) => y.id === id);
+      return x ? x.kind : null;
+    };
+    const isOwn = () => kindOf(supSelect.value) === 'own';
     const priceInput = el('input', { type: 'number', min: '0', step: '0.01', class: 'ctrm-input mono',
                                      value: num(r.price_per_kg) });
     const discInput = el('input', { type: 'number', min: '0', max: '100', step: '0.1', class: 'ctrm-input mono',
                                     value: r.discount_pct == null ? '' : String(Math.round(Number(r.discount_pct) * 1000) / 10) });
+    const priceWrap = el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
+      labelled('Precio por kg', priceInput),
+      labelled('Descuento %', discInput),
+    ]);
+    const poolNote = el('p', { class: 'text-[11px] text-crit mt-1' });
+
+    function syncSupplier() {
+      clear(supNote);
+      clear(poolNote);
+      if (isOwn()) {
+        priceWrap.setAttribute('hidden', 'true');
+        priceInput.value = '';
+        discInput.value = '';
+        supNote.append(document.createTextNode(
+          'Café propio: no lleva precio de compra, lo cobra la tarifa T2 en la salida en seco.'));
+        // El propio no va a un pool, y el pool no se edita desde acá.
+        if (r.pool_key) {
+          poolNote.append(document.createTextNode(
+            `Esta entrega está en el pool "${r.pool_key}" y el café propio no va a un pool. `
+            + 'Hay que sacarla del pool antes de pasarla a propio.'));
+        }
+      } else {
+        priceWrap.removeAttribute('hidden');
+        supNote.append(document.createTextNode('Compra a un tercero: necesita precio por kg.'));
+      }
+    }
+    supSelect.addEventListener('change', syncSupplier);
 
     const bpKgNow = Number((r.byproduct_summary && r.byproduct_summary.kg_byproduct) || 0);
     const bpInput = el('input', { type: 'number', min: '0', step: '0.01', class: 'ctrm-input mono',
@@ -819,7 +859,13 @@ function editReceptionModal(r) {
       put('kg_scale_gross', scaleInput.value, r.kg_scale_gross);
       put('sacks_count', sacksInput.value, r.sacks_count);
       put('tare_per_sack_kg', hasChain() ? tareInput.value : '', r.tare_per_sack_kg);
-      if (!isOwn) {
+      // El proveedor y el precio van JUNTOS: el servidor exige que el
+      // cambio venga completo en vez de borrar el precio por detrás.
+      if (supSelect.value !== r.supplier_id) fields.supplier_id = supSelect.value;
+      if (isOwn()) {
+        if (r.price_per_kg != null) fields.price_per_kg = null;
+        if (Number(r.discount_pct) > 0) fields.discount_pct = 0;
+      } else {
         put('price_per_kg', priceInput.value, r.price_per_kg);
         put('discount_pct', discInput.value, r.discount_pct, (x) => Number(x) / 100);
       }
@@ -840,11 +886,12 @@ function editReceptionModal(r) {
     });
 
     syncChain();
+    syncSupplier();
 
     return el('div', { class: 'space-y-3' }, [
       el('p', { class: 'text-[12px] text-ink-500',
         text: `${r.reception_code} · ${fmtDate(r.received_date)}`
-            + (isOwn ? ' · café propio (sin precio de compra)' : '') }),
+            + (r.pool_key ? ` · pool ${r.pool_key}` : '') }),
       el('p', { class: 'text-[11px] text-ink-500',
         text: 'Si esta entrega ya se mandó a procesar, el sistema no te va a dejar: el costo de esos '
             + 'baches se calculó con estos números y hay que pedirle a un admin.' }),
@@ -855,10 +902,8 @@ function editReceptionModal(r) {
         labelled('kg neto de café', grossInput),
       ]),
       chainNote,
-      isOwn ? null : el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
-        labelled('Precio por kg', priceInput),
-        labelled('Descuento %', discInput),
-      ]),
+      el('div', {}, [labelled('Proveedor', supSelect), supNote, poolNote]),
+      priceWrap,
       el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
         labelled('Flotes (kg) — 0 los borra', bpInput),
         labelled('Medición', bpSelect),
