@@ -18,8 +18,9 @@
 import { el } from '../ui/el.js';
 import { toast } from '../ui/toast.js';
 import { openModal } from '../ui/modal.js';
-import { fmtKg } from '../ui/format.js';
+import { fmtKg, fmtKg2 } from '../ui/format.js';
 import { api } from '../api.js';
+import { roomForAllocation } from '../allocation.js';
 
 const ACTIVE = new Set(['Accepted', 'PartiallyAccepted', 'InProduction', 'Completed']);
 
@@ -80,9 +81,14 @@ export async function openAssignModal(lot, { orders } = {}) {
 
     const kgInput = el('input', {
       type: 'number', step: '0.01', min: '0.01', max: String(available),
-      value: available > 0 ? String(available) : '',
+      // No String(available): una resta de flotantes puede dar
+      // 668.5699999999999, que el input rechaza. roomForAllocation
+      // redondea hacia abajo, así que nunca propone más de lo que hay.
+      value: available > 0
+        ? String(roomForAllocation({ orderRemaining: available, lotRemaining: available }))
+        : '',
       class: 'ctrm-input mono text-right w-full',
-      placeholder: `Máx ${fmtKg(available)}`,
+      placeholder: `Máx ${fmtKg2(available)}`,
     });
 
     const directaBox = el('div', { class: 'space-y-2' }, [
@@ -116,10 +122,10 @@ export async function openAssignModal(lot, { orders } = {}) {
           el('span', { class: 'ctrm-code', text: canonicalLot.bache_code || canonicalLot.blend_code || canonicalLot.lot_code }),
         ]),
         el('div', { class: 'grid grid-cols-2 gap-x-4 gap-y-1 font-mono' }, [
-          summaryRow('Total',     fmtKg(total), 'text-navy'),
-          summaryRow('Asignado',  fmtKg(sumAssigned), 'text-ink-700'),
-          summaryRow('Comprado',  fmtKg(sumPurchased), 'text-ink-700'),
-          summaryRow('Disponible', fmtKg(available), available > 0.01 ? 'text-ok font-bold' : 'text-crit font-bold'),
+          summaryRow('Total',     fmtKg2(total), 'text-navy'),
+          summaryRow('Asignado',  fmtKg2(sumAssigned), 'text-ink-700'),
+          summaryRow('Comprado',  fmtKg2(sumPurchased), 'text-ink-700'),
+          summaryRow('Disponible', fmtKg2(available), available > 0.01 ? 'text-ok font-bold' : 'text-crit font-bold'),
         ]),
         assignments.length > 0
           ? el('div', { class: 'border-t border-sand pt-2 space-y-1' }, [
@@ -157,7 +163,7 @@ export async function openAssignModal(lot, { orders } = {}) {
         el('button', { type: 'button', class: 'ctrm-btn ctrm-btn-action', onClick: async () => {
           const kg = Number(kgInput.value);
           if (!Number.isFinite(kg) || kg <= 0) { toast('Indica kg verde > 0', 'warning'); return; }
-          if (kg > available + 0.01) { toast(`Excede el disponible (${fmtKg(available)} kg verde)`, 'error'); return; }
+          if (kg > available + 0.01) { toast(`Excede el disponible (${fmtKg2(available)} kg verde)`, 'error'); return; }
           try {
             if (mode === 'directa') {
               const client = clientInput.value.trim();

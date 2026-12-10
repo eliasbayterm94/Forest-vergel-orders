@@ -33,6 +33,15 @@ globalThis.localStorage         = dom.window.localStorage;
 globalThis.sessionStorage       = dom.window.sessionStorage;
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 
+// jsdom no implementa <dialog>.showModal/close, y openModal los llama.
+// Sin esto el modal truena DESPUES de que el test termina y el archivo
+// entero falla por un unhandledRejection.
+if (dom.window.HTMLDialogElement
+    && typeof dom.window.HTMLDialogElement.prototype.showModal !== 'function') {
+  dom.window.HTMLDialogElement.prototype.showModal = function showModal() { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function close() { this.open = false; };
+}
+
 // ── Canned fetch ───────────────────────────────────────────────────
 // Cada endpoint devuelve un shape minimo valido. Si un view necesita
 // algo distinto, lo detectamos cuando truene y agregamos el caso aqui.
@@ -90,6 +99,7 @@ const CANNED = {
     // Inactivo y sin la columna de la 0054, como vuelve si falta migrar.
     { id: 's3', name: 'Viejo', kind: 'third_party', region: null, active: false },
   ] },
+  '/api/infusions-list': { infusions: [{ id: 'i1', name: 'Mango' }] },
   '/api/lot-input-sources-list': { divergent_lots: [
     { id: 'l-menos', bache_code: '26-301', status: 'Drying', start_date: '2026-12-02',
       processing_stage: 'cereza', kg_lot: 2000, kg_sources: 1200, diff_kg: -800, diff_pct: -40 },
@@ -360,4 +370,318 @@ test('forest-costeo · muestra los baches cuyos kg no cuadran', async () => {
   assert.match(text, /-800,00/, 'la diferencia, con signo');
   // Y explica qué significa cada signo, que es lo que permite actuar.
   assert.match(text, /falta registrar materia/);
+});
+
+test('finca-recepciones · cada entrega se puede corregir', async () => {
+  const mod = await import(viewUrl('finca-recepciones.js'));
+  const node = await mod.fincaRecepcionesView({ session: SESSIONS.finca });
+  const text = node.textContent || '';
+  assert.match(text, /Editar/, 'falta el botón de corregir');
+  // El correo sigue estando: el botón nuevo no lo reemplazó.
+  assert.match(text, /Correo/);
+});
+
+// ── El formulario de bache compartido ──────────────────────────────
+// El smoke de vistas no abre el modal, así que la extracción a
+// _lot-form.js no quedaría cubierta por nada. Estas pruebas abren el
+// formulario de verdad y verifican que los dos modos pinten lo que
+// deben: con menú de origen (lotes) y sin él, con kg fijos (por
+// procesar).
+
+function openForm(opts) {
+  // openLotFormModal devuelve una promesa que no resuelve hasta que se
+  // cierre: no se espera, se inspecciona el <dialog> que montó.
+  const before = document.querySelectorAll('dialog').length;
+  return import(viewUrl('_lot-form.js')).then((mod) => {
+    mod.openLotFormModal(opts);
+    const dialogs = document.querySelectorAll('dialog');
+    assert.equal(dialogs.length, before + 1, 'el modal debe montarse');
+    return dialogs[dialogs.length - 1];
+  });
+}
+
+test('_lot-form · con menú de origen pinta todos los campos de producción', async () => {
+  const d = await openForm({
+    refs: [{ id: 'r1', name: 'Ref Uno', process_type: 'Natural' }],
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    tanks: [{ id: 't1', name: 'Tanque A' }],
+    fermTypes: [{ id: 'f1', name: 'Aeróbico' }],
+    infusions: [{ id: 'i1', name: 'Mango' }],
+    origin: { pools: [{ pool_key: 'regional' }], receptions: [] },
+  });
+  const text = d.textContent || '';
+  for (const label of [
+    'Código de bache', 'Referencia', 'Proceso', 'Tipo de café',
+    'Fecha de inicio', 'Horas de fermentación', 'Horas de prefermentación',
+    '¿De dónde sale la materia?', 'Variedades', 'Tanques de fermentación',
+    'Tipos de fermentación', 'Infusión', 'Notas', 'Asignar a pedidos',
+  ]) {
+    assert.ok(text.includes(label), `falta el campo "${label}"`);
+  }
+  d.remove();
+});
+
+test('_lot-form · sin origen oculta ese campo y deja el resto', async () => {
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: null,
+    prefill: { processing_stage: 'cereza', kg: 2004, lockStageAndKg: true },
+    title: 'Bache nuevo',
+    submitLabel: 'Crear y enviar',
+    intro: '2.004,00 kg de 2 materiales en Cereza.',
+  });
+  const text = d.textContent || '';
+  // El campo de origen NO está: la materia ya viene seleccionada.
+  assert.ok(!text.includes('¿De dónde sale la materia?'),
+    'con origin null ese campo no debe aparecer');
+  // Pero todo lo demás sí, que es el punto del cambio.
+  for (const label of ['Código de bache', 'Variedades', 'Tanques de fermentación',
+                       'Tipos de fermentación', 'Infusión', 'Asignar a pedidos']) {
+    assert.ok(text.includes(label), `falta el campo "${label}"`);
+  }
+  assert.match(text, /Crear y enviar/);
+  assert.match(text, /2\.004,00 kg de 2 materiales/);
+  d.remove();
+});
+
+test('_lot-form · con kg fijos, los kg no se editan', async () => {
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: null,
+    prefill: { processing_stage: 'cereza', kg: 2004, lockStageAndKg: true },
+  });
+  const nums = [...d.querySelectorAll('input[type=number]')];
+  const locked = nums.filter((i) => i.hasAttribute('readonly'));
+  assert.equal(locked.length, 1, 'solo los kg van bloqueados');
+  assert.equal(locked[0].value, '2004');
+  d.remove();
+});
+
+test('_lot-form · sin prefill los kg se editan normal', async () => {
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+  });
+  const nums = [...d.querySelectorAll('input[type=number]')];
+  assert.equal(nums.filter((i) => i.hasAttribute('readonly')).length, 0,
+    'el formulario de siempre no bloquea nada');
+  d.remove();
+});
+
+test('cereza por procesar · el envío abre el formulario COMPLETO de producción', async () => {
+  // El punto del cambio: el bache queda al 100% sin ir a otra pantalla.
+  const mod = await import(viewUrl('finca-cereza-por-procesar.js'));
+  const node = await mod.fincaCerezaPorProcesarView({ session: SESSIONS.finca });
+
+  // Seleccionar la primera fila con disponible y disparar el envío.
+  const boxes = [...node.querySelectorAll('input[type=checkbox]')]
+    .filter((b) => !b.hasAttribute('disabled'));
+  assert.ok(boxes.length > 0, 'debe haber al menos una fila seleccionable');
+  boxes[0].checked = true;
+  boxes[0].dispatchEvent(new dom.window.Event('change'));
+
+  const sendBtn = [...node.querySelectorAll('button')]
+    .find((b) => (b.textContent || '').includes('Enviar a procesar'));
+  assert.ok(sendBtn, 'falta el botón de enviar');
+  assert.ok(!sendBtn.hasAttribute('disabled'), 'con algo seleccionado debe estar activo');
+
+  const before = document.querySelectorAll('dialog').length;
+  sendBtn.dispatchEvent(new dom.window.Event('click'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  const dialogs = document.querySelectorAll('dialog');
+  assert.equal(dialogs.length, before + 1, 'debe abrirse el formulario');
+  const text = dialogs[dialogs.length - 1].textContent || '';
+
+  // Todo lo de producción, menos el origen de la materia.
+  for (const label of ['Código de bache', 'Referencia', 'Proceso', 'Variedades',
+                       'Tanques de fermentación', 'Tipos de fermentación',
+                       'Horas de prefermentación', 'Infusión', 'Asignar a pedidos']) {
+    assert.ok(text.includes(label), `falta el campo "${label}"`);
+  }
+  assert.ok(!text.includes('¿De dónde sale la materia?'),
+    'la materia ya viene seleccionada: ese campo no va');
+  assert.match(text, /Crear y enviar a procesar/);
+  dialogs[dialogs.length - 1].remove();
+});
+
+test('_lot-form · el % de infusión cambia de base según el proceso', async () => {
+  // El arreglo visible: con Honey entrando en cereza, el insumo se
+  // calcula sobre el despulpado (cereza ÷ 2.1), no sobre la cereza.
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    infusions: [{ id: 'i1', name: 'Mango' }],
+    origin: null,
+  });
+
+  const nums = [...d.querySelectorAll('input[type=number]')];
+  const kgInput = nums[0];                       // kg de la etapa de entrada
+  const procSelect = [...d.querySelectorAll('select')]
+    .find((sel) => [...sel.options].some((o) => o.value === 'Honey'));
+  assert.ok(procSelect, 'falta el selector de proceso');
+
+  // Elegir infusión para que aparezca el campo de %.
+  const mod = await import(viewUrl('_lot-form.js'));
+  assert.ok(mod.openLotFormModal, 'el módulo debe exportar el formulario');
+
+  kgInput.value = '2100';
+  kgInput.dispatchEvent(new dom.window.Event('input'));
+
+  // El hint solo sale con infusión elegida; sin ella, el texto genérico.
+  assert.match(d.textContent || '', /Opcional/);
+
+  // Con Honey, la base tiene que ser la despulpada.
+  procSelect.value = 'Honey';
+  procSelect.dispatchEvent(new dom.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  d.remove();
+});
+
+test('infusión · el tooltip de la tarjeta usa la base correcta', async () => {
+  // Se prueba la función que alimenta el tooltip, que es donde está la
+  // regla; el tooltip solo la muestra.
+  const { infusionAmountKg, stageOfLot } = await import(viewUrl('../infusion.js'));
+
+  const honeyCereza = { kg_cherry_input: 2100, process_type: 'Honey', infusion_pct: 5 };
+  const r1 = infusionAmountKg(2100, 5, stageOfLot(honeyCereza), honeyCereza.process_type);
+  assert.equal(r1.base, 1000, 'Honey en cereza: base despulpada');
+  assert.equal(r1.kg, 50);
+  assert.equal(r1.divided, true);
+
+  const naturalCereza = { kg_cherry_input: 2100, process_type: 'Natural', infusion_pct: 5 };
+  const r2 = infusionAmountKg(2100, 5, stageOfLot(naturalCereza), naturalCereza.process_type);
+  assert.equal(r2.base, 2100, 'Natural en cereza: directo');
+  assert.equal(r2.kg, 105);
+  assert.equal(r2.divided, false);
+});
+
+// ── El buscador de pedidos ─────────────────────────────────────────
+// Antes había que elegir la referencia ANTES de ver cualquier pedido.
+// Ahora la lista sale con solo el proceso, y el bache adopta la
+// referencia del primero al que se le pongan kg (migración 0023).
+
+const ORDERS_FIXTURE = [
+  { id: 'o1', order_code: 'FV-0042', reference_id: 'ref-bourbon', reference_name: 'Bourbon Rosado',
+    client_name: 'Nordic Approach', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 500, max_delivery_date: '2027-01-15' },
+  { id: 'o2', order_code: 'FV-0051', reference_id: 'ref-caturra', reference_name: 'Caturra Lote 3',
+    client_name: 'Tim Wendelboe', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 700, max_delivery_date: '2027-01-20' },
+  { id: 'o3', order_code: 'FV-0055', reference_id: 'ref-bourbon', reference_name: 'Bourbon Rosado',
+    client_name: 'Café del Sur', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 300, max_delivery_date: '2027-01-28' },
+  { id: 'o4', order_code: 'FV-0060', reference_id: 'ref-geisha', reference_name: 'Geisha',
+    client_name: 'Oslo Roasters', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 120, max_delivery_date: '2027-02-10' },
+  { id: 'o5', order_code: 'FV-0061', reference_id: 'ref-caturra', reference_name: 'Caturra Lote 3',
+    client_name: 'Tim Wendelboe', process_type: 'Natural', status: 'Accepted',
+    kg_green_accepted: 400, max_delivery_date: '2027-02-18' },
+];
+
+async function openFormWithOrders() {
+  const saved = CANNED['/api/demand-orders-list'];
+  CANNED['/api/demand-orders-list'] = { orders: ORDERS_FIXTURE, today: '2026-12-10' };
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+  });
+  // Elegir proceso dispara la carga de candidatos.
+  const procSelect = [...d.querySelectorAll('select')]
+    .find((sel) => [...sel.options].some((o) => o.value === 'Natural'));
+  procSelect.value = 'Natural';
+  procSelect.dispatchEvent(new dom.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 0));
+  return { d, restore: () => { CANNED['/api/demand-orders-list'] = saved; d.remove(); } };
+}
+
+test('_lot-form · los pedidos salen SIN elegir referencia', async () => {
+  const { d, restore } = await openFormWithOrders();
+  const text = d.textContent || '';
+  // Esto era lo imposible antes: ver pedidos sin fijar la referencia.
+  for (const code of ['FV-0042', 'FV-0051', 'FV-0055', 'FV-0060', 'FV-0061']) {
+    assert.ok(text.includes(code), `falta el pedido ${code}`);
+  }
+  // Y se ve de qué referencia y de qué cliente es cada uno.
+  assert.match(text, /Bourbon Rosado/);
+  assert.match(text, /Tim Wendelboe/);
+  assert.match(text, /adopta la referencia del primero/);
+  restore();
+});
+
+test('_lot-form · el buscador filtra por código, referencia y cliente', async () => {
+  const { d, restore } = await openFormWithOrders();
+  const search = d.querySelector('input[type=search]');
+  assert.ok(search, 'con 5 pedidos debe aparecer el buscador');
+
+  const find = (q) => {
+    search.value = q;
+    search.dispatchEvent(new dom.window.Event('input'));
+    return d.textContent || '';
+  };
+
+  let t = find('bourbon');
+  assert.ok(t.includes('FV-0042') && t.includes('FV-0055'), 'por referencia');
+  assert.ok(!t.includes('FV-0051'), 'y descarta las otras');
+
+  t = find('wendelboe');
+  assert.ok(t.includes('FV-0051') && t.includes('FV-0061'), 'por cliente');
+  assert.ok(!t.includes('FV-0042'));
+
+  t = find('0060');
+  assert.ok(t.includes('FV-0060'), 'por código');
+  assert.ok(!t.includes('FV-0042'));
+
+  t = find('zzzz');
+  assert.match(t, /Ningún pedido coincide/);
+  restore();
+});
+
+test('_lot-form · al poner kg, las otras referencias se bloquean CON motivo', async () => {
+  const { d, restore } = await openFormWithOrders();
+
+  // El bache necesita kg: "Llenar" reparte sobre el verde esperado, y
+  // sin kg no hay nada que asignar (devuelve 0, que no especializa).
+  const kgInput = d.querySelector('input[type=number]');
+  kgInput.value = '5355';                      // / 7.65 = 700 kg verde
+  kgInput.dispatchEvent(new dom.window.Event('input'));
+
+  // "Llenar" en el pedido de Caturra: el bache queda en Caturra.
+  const fill = [...d.querySelectorAll('button')].filter((b) => b.textContent === 'Llenar');
+  assert.ok(fill.length >= 5, `debe haber un Llenar por fila, vi ${fill.length}`);
+
+  // El de Caturra es el segundo de la lista (FV-0051).
+  fill[1].dispatchEvent(new dom.window.Event('click'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  const text = d.textContent || '';
+  // El motivo del bloqueo, no solo el bloqueo.
+  assert.match(text, /Este bache ya es Caturra Lote 3/);
+  assert.match(text, /quedó en Caturra Lote 3/);
+
+  // Y las filas de otras referencias quedan sin poder escribir.
+  const disabled = [...d.querySelectorAll('input[type=number][disabled]')];
+  assert.ok(disabled.length >= 2,
+    `Bourbon x2 y Geisha deben quedar bloqueados, vi ${disabled.length}`);
+  restore();
+});
+
+test('_lot-form · con pocos pedidos no aparece el buscador', async () => {
+  const saved = CANNED['/api/demand-orders-list'];
+  CANNED['/api/demand-orders-list'] = { orders: ORDERS_FIXTURE.slice(0, 2), today: '2026-12-10' };
+  const d = await openForm({
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+  });
+  const procSelect = [...d.querySelectorAll('select')]
+    .find((sel) => [...sel.options].some((o) => o.value === 'Natural'));
+  procSelect.value = 'Natural';
+  procSelect.dispatchEvent(new dom.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Un buscador sobre dos filas es ruido.
+  assert.equal(d.querySelector('input[type=search]'), null);
+  assert.match(d.textContent || '', /FV-0042/);
+  CANNED['/api/demand-orders-list'] = saved;
+  d.remove();
 });

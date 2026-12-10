@@ -4,13 +4,19 @@ import { toast } from '../ui/toast.js';
 import { openModal, confirmModal } from '../ui/modal.js';
 import { createCombobox, createMultiCombobox } from '../ui/combobox.js';
 import { listView } from '../ui/list.js';
-import { fmtKg, fmtDate, statusLabel, statusPillKind } from '../ui/format.js';
+import { fmtKg, fmtKg2, fmtDate, statusLabel, statusPillKind } from '../ui/format.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { emptyStateCard } from '../ui/empty.js';
 import { navigate } from '../router.js';
 import { actionMenu } from '../ui/action-menu.js';
 import { withBusy } from '../ui/busy.js';
+import {
+  openLotFormModal, PROCESS_TYPES, STAGE_OPTIONS,
+  stageInputLabelOf, stageHintEmpty,
+} from './_lot-form.js';
+import { infusionAmountKg, stageOfLot } from '../infusion.js';
+import { roomForAllocation, sumOtherInputs } from '../allocation.js';
 import {
   NEXT_TRANSITIONS, INPUT_STAGE_DIVISORS, KG_PER_SACO,
   advanceStatus as advanceStatusShared,
@@ -25,13 +31,6 @@ const LOT_STATUS_LABELS = {
   Ready: 'Listo',
 };
 
-const PROCESS_TYPES = ['Natural', 'Honey', 'Lavado'];
-
-const STAGE_OPTIONS = [
-  { value: 'cereza',     label: 'Cereza fresca',  inputLabel: 'kg de cereza fresca' },
-  { value: 'despulpado', label: 'Despulpado',     inputLabel: 'kg de café despulpado' },
-  { value: 'seco',       label: 'Seco',           inputLabel: 'kg de café seco' },
-];
 
 // Generic dried label (factor is per-lot, not per-process anymore).
 const DRIED_LABEL_GENERIC = 'Peso seco';
@@ -1102,556 +1101,23 @@ export async function fincaLotsView() {
   }
 
   // ---------- Create lot (stage selector + optional pre-assignment) ----------
-  function createLot() {
-    return openModal(({ close }) => {
-      let chosenRef = null;
-      let chosenStage = 'cereza';
-      let candidateOrders = [];      // lazy-loaded when reference + process settle
-      const assignmentInputs = new Map();   // order_id → input element
-
-      const bacheInput = el('input', {
-        type: 'text', placeholder: 'Ej: B-23, BACHE-2026-04',
-        class: 'ctrm-input mono uppercase',
-        maxlength: '60', required: 'true',
-      });
-
-      const refCombo = createCombobox({
-        placeholder: 'Buscar referencia...',
-        items: refs,
-        onChange: (item) => {
-          chosenRef = item;
-          if (item?.process_type) procSelect.value = item.process_type;
-          if (item?.fermentation_hours != null && fermInput.value === '') {
-            fermInput.value = String(item.fermentation_hours);
-          }
-          if (item?.prefermentation_hours != null && prefermInput.value === '') {
-            prefermInput.value = String(item.prefermentation_hours);
-          }
-          maybeRefreshCandidates();
-        },
-        onCreate: async (text) => {
-          const name = (text || '').trim();
-          if (!name) return null;
-          try {
-            const r = await api.referenceSave({
-              name,
-              process_type: procSelect.value || null,
-              fermentation_hours: fermInput.value === '' ? null : Number(fermInput.value),
-              prefermentation_hours: prefermInput.value === '' ? null : Number(prefermInput.value),
-            });
-            toast(`Referencia "${r.reference.name}" lista`, 'success');
-            // Append to local list y refrescar el combo
-            if (!refs.some((x) => x.id === r.reference.id)) {
-              refs.push(r.reference);
-              refs.sort((a, b) => a.name.localeCompare(b.name));
-              refCombo.setItems(refs);
-            }
-            return r.reference;
-          } catch (e) { toast(e.message, 'error'); return null; }
-        },
-        createLabel: '+ Usar este nombre como nueva referencia',
-      });
-
-      const procSelect = el('select', { class: 'ctrm-select' }, [
-        el('option', { value: '', disabled: true, selected: true }, ['Selecciona proceso...']),
-        ...PROCESS_TYPES.map((p) => el('option', { value: p }, [p])),
-      ]);
-      procSelect.addEventListener('change', () => maybeRefreshCandidates());
-
-      // Tipo de café — segmented control. min-w-0 + text wrap por si la
-      // pantalla es muy angosta (mobile <340px) para no desbordar la card.
-      const stageButtons = STAGE_OPTIONS.map((opt) => el('button', {
-        type: 'button',
-        class: `ctrm-btn flex-1 min-w-0 uppercase tracking-eyebrow text-[10px] px-2 ${opt.value === chosenStage ? 'ctrm-btn-primary' : 'ctrm-btn-soft'}`,
-        style: 'white-space:normal;line-height:1.15;',
-        onClick: () => { chosenStage = opt.value; refreshStageUI(); },
-      }, [opt.label]));
-
-      const kgInput = el('input', {
-        type: 'number', min: '0', step: '0.01',
-        class: 'ctrm-input mono',
-      });
-      const kgLabelEl = el('label', { class: 'ctrm-label', text: stageInputLabelOf(chosenStage) });
-      const kgGreenHint = el('p', { class: 'ctrm-hint', text: stageHintEmpty(chosenStage) });
-      const recomputeGreen = () => {
-        const v = Number(kgInput.value || 0);
-        const div = INPUT_STAGE_DIVISORS[chosenStage];
-        kgGreenHint.textContent = v > 0
-          ? `Verde esperado: ${fmtKg(v / div)}  (÷ ${div.toFixed(2)})`
-          : stageHintEmpty(chosenStage);
-      };
-      kgInput.addEventListener('input', recomputeGreen);
-
-      function refreshStageUI() {
-        stageButtons.forEach((btn, i) => {
-          const opt = STAGE_OPTIONS[i];
-          btn.className = `ctrm-btn flex-1 uppercase tracking-eyebrow text-[10px] ${opt.value === chosenStage ? 'ctrm-btn-primary' : 'ctrm-btn-soft'}`;
-        });
-        kgLabelEl.textContent = stageInputLabelOf(chosenStage);
-        recomputeGreen();
-      }
-
-      const startInput = el('input', {
-        type: 'date', value: new Date().toISOString().slice(0, 10),
-        class: 'ctrm-input',
-      });
-
-      const fermInput = el('input', {
-        type: 'number', min: '0', step: '0.5', value: '0',
-        placeholder: '0 = entra directo a Secado',
-        class: 'ctrm-input mono',
-      });
-      // ¿De dónde sale la materia? Un solo menú: en el caso normal es
-      // un clic, no una decisión. Alimenta el costeo (migración 0051);
-      // si no hay nada configurado, el bache se crea igual.
-      const originSelect = el('select', { class: 'ctrm-select' }, [
-        el('option', { value: '', selected: true }, ['— Sin registrar —']),
-        el('option', { value: 'own' }, ['Propio de la finca']),
-        ...allPools.map((p) => el('option', { value: `pool:${p.pool_key}` },
-          [`Pool ${p.pool_key}`])),
-        ...allRecs.filter((r) => r.amount_paid_cop != null && !r.pool_key)
-          .slice(0, 30)
-          .map((r) => el('option', { value: `rec:${r.id}` },
-            [`${r.reception_code} · ${r.received_date}`])),
-        el('option', { value: 'byproduct' }, ['Flotes (subproducto, costo cero)']),
-      ]);
-      const originKgInput = el('input', {
-        type: 'number', min: '0', step: '0.01', placeholder: 'kg netos consumidos',
-        class: 'ctrm-input mono',
-      });
-      // Por defecto consume lo mismo que pesó el bache: lo normal.
-      const syncOriginKg = () => {
-        if (originKgInput.value === '' && kgInput.value !== '') originKgInput.value = kgInput.value;
-      };
-
-      // Prefermentación: horas ANTES de que arranque la fermentación
-      // inicial. Descriptivo — no mueve el estado del bache.
-      const prefermInput = el('input', {
-        type: 'number', min: '0', step: '0.5',
-        placeholder: 'Opcional',
-        class: 'ctrm-input mono',
-      });
-      // Sección que aparece cuando fermentation_hours === 0
-      // (skip-fermentation → lote nace en Drying directo).
-      const dryingStartTimeInput = el('input', {
-        type: 'datetime-local',
-        class: 'ctrm-input mono text-[12px]',
-      });
-      const dryingTanksLoaderHint = el('span', { class: 'text-[10px] text-ink-300 italic', text: 'Cargando…' });
-      let dryingCombo = null;
-      // Cargamos los tipos de secado solo si se va a usar (skip-ferm).
-      let dryingTypesLoaded = false;
-      const dryingTanksWrap = el('div', { class: 'min-h-[40px]' }, [dryingTanksLoaderHint]);
-      const ensureDryingTypesLoaded = async () => {
-        if (dryingTypesLoaded) return;
-        dryingTypesLoaded = true;
-        let types = [];
-        try {
-          const r = await api.dryingTypesList({});
-          types = (r && r.drying_types) || [];
-        } catch { types = []; }
-        const items = types.map((t) => ({ id: t.id, name: t.name }));
-        dryingCombo = createMultiCombobox({
-          placeholder: items.length > 0 ? 'Equipo / lugar de secado…' : 'Sin tipos (admin en /admin/config)',
-          items,
-        });
-        dryingTanksWrap.replaceChildren(dryingCombo.el);
-      };
-      const skipSection = el('div', {
-        class: 'p-3 rounded-md border border-warn/40 bg-warn/5 space-y-2',
-        style: 'display:none;',
-      }, [
-        el('p', { class: 'text-[11px] text-warn font-semibold',
-          text: '⚠ Como las horas de fermentación son 0, el bache entrará directo a Secado.' }),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Equipo / lugar de secado *' }),
-          dryingTanksWrap,
-        ]),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Hora exacta de inicio de secado (opcional)' }),
-          dryingStartTimeInput,
-        ]),
-      ]);
-      kgInput.addEventListener('input', syncOriginKg);
-      fermInput.addEventListener('input', () => {
-        const v = Number(fermInput.value);
-        if (Number.isFinite(v) && v === 0) {
-          skipSection.style.display = '';
-          ensureDryingTypesLoaded();
-        } else {
-          skipSection.style.display = 'none';
-        }
-      });
-
-      const vCombo = createMultiCombobox({
-        placeholder: 'Variedades...',
-        items: allVarieties,
-        onCreate: async (text) => {
-          try {
-            const r = await api.varietyAdd(text);
-            toast(`Variedad creada: ${r.variety.name}`, 'success');
-            return r.variety;
-          } catch (e) { toast(e.message, 'error'); return null; }
-        },
-        createLabel: '+ Crear variedad',
-      });
-
-      // Tanques de fermentación (multi-select, sin onCreate — el
-      // admin los gestiona en /admin/config).
-      const tanksCombo = createMultiCombobox({
-        placeholder: allTanks.length > 0 ? 'Selecciona tanques…' : 'Sin tanques configurados (admin en /admin/config)',
-        items: allTanks,
-      });
-
-      // Tipos de fermentación (multi-select).
-      const fermTypesCombo = createMultiCombobox({
-        placeholder: allFermTypes.length > 0 ? 'Tipos de fermentación…' : 'Sin tipos configurados (admin en /admin/config)',
-        items: allFermTypes,
-      });
-
-      // Infusion: combobox opcional + input % que aparece solo cuando
-      // hay infusion elegida. La masa base para el calculo es el kg
-      // del stage de entrada (kgInput).
-      let chosenInfusion = null;
-      const infusionPctInput = el('input', {
-        type: 'number', min: '0.5', step: '0.5', max: '100',
-        placeholder: '% sobre el peso de entrada',
-        class: 'ctrm-input mono',
-      });
-      const infusionHint = el('p', { class: 'ctrm-hint mt-1' });
-      const refreshInfusionHint = () => {
-        const pct = Number(infusionPctInput.value || 0);
-        const base = Number(kgInput.value || 0);
-        if (!chosenInfusion) {
-          infusionHint.textContent = 'Opcional. Si se llena, también pide el % sobre el peso de entrada.';
-        } else if (pct > 0 && base > 0) {
-          const insumo = Math.round((base * pct / 100) * 100) / 100;
-          infusionHint.textContent = `${chosenInfusion.name} ${pct}% sobre ${fmtKg(base)} → ${fmtKg(insumo)} de insumo`;
-        } else {
-          infusionHint.textContent = `${chosenInfusion.name}: ingresa el % para ver la cantidad de insumo.`;
-        }
-      };
-      infusionPctInput.addEventListener('input', refreshInfusionHint);
-      const infusionWrap = el('div', { hidden: 'true' }, [
-        el('label', { class: 'ctrm-label', text: '% sobre el peso de entrada' }),
-        infusionPctInput,
-        infusionHint,
-      ]);
-      const infusionCombo = createCombobox({
-        placeholder: 'Buscar infusión... (opcional)',
-        items: allInfusions,
-        onChange: (item) => {
-          chosenInfusion = item || null;
-          if (chosenInfusion) infusionWrap.removeAttribute('hidden');
-          else {
-            infusionWrap.setAttribute('hidden', 'true');
-            infusionPctInput.value = '';
-          }
-          refreshInfusionHint();
-        },
-        onCreate: async (name) => {
-          try {
-            const r = await api.infusionAdd(name.trim());
-            allInfusions = [...allInfusions, r.infusion]
-              .sort((a, b) => a.name.localeCompare(b.name));
-            infusionCombo.setItems(allInfusions);
-            toast(`Infusión "${r.infusion.name}" lista`, 'success');
-            return r.infusion;
-          } catch (e) { toast(e.message, 'error'); return null; }
-        },
-        createLabel: '+ Crear infusión',
-      });
-      refreshInfusionHint();
-      // Si cambia kgInput, recalcular el hint
-      kgInput.addEventListener('input', refreshInfusionHint);
-
-      const notesInput = el('textarea', {
-        rows: '2',
-        class: 'ctrm-textarea',
-      });
-
-      // Optional assignments section
-      const assignWrap = el('div', { class: 'space-y-1.5' }, [
-        el('p', { class: 'ctrm-hint', text: 'Selecciona referencia + proceso para ver pedidos compatibles.' }),
-      ]);
-
-      async function maybeRefreshCandidates() {
-        if (!procSelect.value) {
-          assignWrap.innerHTML = '';
-          assignWrap.append(el('p', { class: 'ctrm-hint', text: 'Selecciona proceso para ver pedidos compatibles.' }));
-          return;
-        }
-        if (!chosenRef) {
-          assignWrap.innerHTML = '';
-          assignWrap.append(el('p', { class: 'ctrm-hint',
-            text: 'Sin referencia: este bache se creará como stock disponible. Asignalo a un pedido más adelante desde la tabla.' }));
-          return;
-        }
-        try {
-          // Trae todos los lots (incluyendo Delivered) para que el
-          // remaining_kg del pedido refleje las asignaciones que ya
-          // se cubrieron desde lotes pasados.
-          const [r, allLotsRes] = await Promise.all([
-            api.ordersList({
-              status: 'Accepted,PartiallyAccepted,InProduction,Completed',
-              reference_id: chosenRef.id,
-              process_type: procSelect.value,
-            }),
-            api.lotsList({}),
-          ]);
-          const allLots = allLotsRes.lots || [];
-          const allocByOrder = new Map();
-          for (const ll of allLots) {
-            for (const a of ll.assignments || []) {
-              allocByOrder.set(a.demand_order_id, (allocByOrder.get(a.demand_order_id) || 0) + Number(a.kg_green_allocated || 0));
-            }
-          }
-          candidateOrders = (r.orders || []).map((o) => {
-            const allocated = allocByOrder.get(o.id) || 0;
-            const remaining = Math.max(0, Number(o.kg_green_accepted || 0) - allocated);
-            return { ...o, allocated_kg: allocated, remaining_kg: remaining };
-          });
-          // Aun con remaining = 0 el pedido es candidato (se asigna como excedente).
-          renderCandidates();
-        } catch (e) {
-          assignWrap.innerHTML = '';
-          assignWrap.append(el('p', { class: 'text-[12px] text-crit', text: e.message }));
-        }
-      }
-
-      function renderCandidates() {
-        assignWrap.innerHTML = '';
-        assignmentInputs.clear();
-        if (candidateOrders.length === 0) {
-          assignWrap.append(el('p', { class: 'ctrm-hint', text: 'No hay pedidos compatibles con kg disponibles.' }));
-          return;
-        }
-        for (const o of candidateOrders) {
-          const inp = el('input', {
-            type: 'number', step: '0.01', min: '0', max: String(o.remaining_kg),
-            placeholder: '0',
-            class: 'ctrm-input mono w-24 text-right py-1',
-          });
-          assignmentInputs.set(o.id, inp);
-          assignWrap.append(el('div', { class: 'flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-sand last:border-b-0' }, [
-            el('div', { class: 'min-w-0 flex-1' }, [
-              el('div', { class: 'flex items-center gap-2 mb-0.5' }, [
-                el('span', { class: 'ctrm-code', text: o.order_code }),
-                el('span', { class: 'text-[12px] text-ink-700 truncate', text: o.reference_name || '' }),
-              ]),
-              el('div', { class: 'text-[11px] text-ink-500 font-mono' }, [
-                `Aceptado ${fmtKg(o.kg_green_accepted)} · Asignado ${fmtKg(o.allocated_kg)} · `,
-                el('strong', { class: 'text-ink-700' }, [`Disponible ${fmtKg(o.remaining_kg)}`]),
-                ` · Entrega ${fmtDate(o.max_delivery_date)}`,
-              ]),
-            ]),
-            inp,
-          ]));
-        }
-        assignWrap.append(el('p', { class: 'ctrm-hint mt-2', text: 'Opcional: indica cuántos kg verde de este lote se asignan a cada pedido. Se puede ajustar después.' }));
-      }
-
-      const body = el('div', { class: 'space-y-3' }, [
-        el('div', {}, [
-          el('label', { class: 'ctrm-label' }, [
-            'Código de bache ',
-            el('span', { class: 'ctrm-req', text: '*' }),
-          ]),
-          bacheInput,
-          el('p', { class: 'ctrm-hint', text: 'Único por lote. La finca lo asigna a la llegada de la cereza.' }),
-        ]),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Referencia (opcional)' }),
-          refCombo.el,
-          el('p', { class: 'ctrm-hint',
-            text: 'Si no la conoces aún, deja en blanco. El bache adoptará la referencia cuando lo asignes al primer pedido.' }),
-        ]),
-        labelled('Proceso', procSelect),
-
-        // Stage selector
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Tipo de café' }),
-          el('div', { class: 'flex gap-2' }, stageButtons),
-        ]),
-
-        // kg input + auto green hint
-        el('div', {}, [
-          kgLabelEl,
-          kgInput,
-          kgGreenHint,
-        ]),
-
-        labelled('Fecha de inicio', startInput),
-        labelled('Horas de fermentación *', fermInput),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Horas de prefermentación' }),
-          prefermInput,
-          el('p', { class: 'ctrm-hint', text: 'Horas que se deja prefermentando antes de la fermentación inicial. Opcional: déjalo vacío si no aplica.' }),
-        ]),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: '¿De dónde sale la materia?' }),
-          el('div', { class: 'grid grid-cols-[1fr_140px] gap-2' }, [originSelect, originKgInput]),
-          el('p', { class: 'ctrm-hint', text: 'Para el costeo. Si lo dejas sin registrar, el bache se crea igual pero no se podrá costear hasta que lo completes.' }),
-        ]),
-        skipSection,
-        el('div', {}, [
-          el('label', { class: 'ctrm-label' }, [
-            'Variedades ',
-            el('span', { class: 'ctrm-req', text: '*' }),
-          ]),
-          vCombo.el,
-          el('p', { class: 'ctrm-hint', text: 'Al menos una variedad.' }),
-        ]),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Tanques de fermentación' }),
-          tanksCombo.el,
-          el('p', { class: 'ctrm-hint', text: 'Selecciona uno o más. Administra los disponibles en /admin/config.' }),
-        ]),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Tipos de fermentación' }),
-          fermTypesCombo.el,
-          el('p', { class: 'ctrm-hint', text: 'Métodos aplicados durante la fermentación (Aeróbico, Anaeróbico, etc).' }),
-        ]),
-        el('div', {}, [
-          el('label', { class: 'ctrm-label', text: 'Infusión (opcional)' }),
-          infusionCombo.el,
-        ]),
-        infusionWrap,
-        labelled('Notas', notesInput),
-
-        // Optional pre-assignment
-        el('div', { class: 'pt-3 border-t border-sand' }, [
-          el('label', { class: 'ctrm-label', text: 'Asignar a pedidos (opcional)' }),
-          el('div', { class: 'max-h-[40vh] overflow-y-auto' }, [assignWrap]),
-        ]),
-
-        el('div', { class: 'flex justify-end gap-2 pt-3 border-t border-sand' }, [
-          el('button', { class: 'ctrm-btn ctrm-btn-ghost', type: 'button', onClick: () => close(null) }, ['Cancelar']),
-          el('button', {
-            class: 'ctrm-btn ctrm-btn-primary',
-            type: 'button',
-            onClick: async (e) => {
-              const btn = e.currentTarget;
-              const bacheCode = bacheInput.value.trim();
-              if (!bacheCode) { toast('Falta código de bache', 'warning'); return; }
-              if (!procSelect.value) { toast('Selecciona proceso', 'warning'); return; }
-              const kg = Number(kgInput.value);
-              if (!(kg > 0)) { toast(`${stageInputLabelOf(chosenStage)}: valor inválido`, 'warning'); return; }
-              if (!startInput.value) { toast('Falta fecha de inicio', 'warning'); return; }
-              if (vCombo.getValues().length === 0) {
-                toast('Selecciona al menos una variedad', 'warning'); return;
-              }
-
-              // Collect assignments (filter out empty / zero rows)
-              const initial_assignments = [];
-              for (const [orderId, inp] of assignmentInputs) {
-                const v = Number(inp.value || 0);
-                if (v > 0) initial_assignments.push({ demand_order_id: orderId, kg_green_allocated: v });
-              }
-
-              // Local validation: total allocations ≤ kg verde esperado
-              const greenExpected = kg / INPUT_STAGE_DIVISORS[chosenStage];
-              const totalAlloc = initial_assignments.reduce((s, a) => s + a.kg_green_allocated, 0);
-              if (totalAlloc > greenExpected + 0.001) {
-                toast(`Asignaciones (${fmtKg(totalAlloc)}) exceden verde esperado (${fmtKg(greenExpected)})`, 'warning', 4500);
-                return;
-              }
-
-              // Validacion infusion: si hay infusion, debe haber pct > 0
-              const infusionPct = chosenInfusion ? Number(infusionPctInput.value) : null;
-              if (chosenInfusion && (!Number.isFinite(infusionPct) || infusionPct <= 0 || infusionPct > 100)) {
-                toast('Infusión: indica un % entre 0 y 100', 'warning');
-                return;
-              }
-
-              try {
-                const fermHoursNum = fermInput.value === '' ? 0 : Number(fermInput.value);
-                if (!Number.isFinite(fermHoursNum) || fermHoursNum < 0) {
-                  toast('Horas de fermentación: indica un número ≥ 0', 'warning'); return;
-                }
-                // Si skip-fermentation: drying locations es obligatorio.
-                const skipFerm = fermHoursNum === 0;
-                let dryingLocs = [];
-                if (skipFerm) {
-                  dryingLocs = dryingCombo ? dryingCombo.getValues().map((d) => d.name) : [];
-                  if (dryingLocs.length === 0) {
-                    toast('Con 0h de fermentación, selecciona al menos un equipo de secado', 'warning', 4500);
-                    return;
-                  }
-                }
-                const localToIso = (v) => v ? new Date(v).toISOString() : null;
-                const r = await withBusy(btn, 'Creando lote…', () => api.lotCreate({
-                  bache_code: bacheCode,
-                  reference_id: chosenRef ? chosenRef.id : null,
-                  process_type: procSelect.value,
-                  processing_stage: chosenStage,
-                  kg_input_amount: kg,
-                  start_date: startInput.value,
-                  fermentation_hours: fermHoursNum,
-                  prefermentation_hours: prefermInput.value === '' ? null : Number(prefermInput.value),
-                  variety_ids: [...new Set(vCombo.getValues().map((v) => v.id))],
-                  fermentation_tanks: tanksCombo.getValues().map((t) => t.name),
-                  fermentation_types: fermTypesCombo.getValues().map((t) => t.name),
-                  drying_locations: skipFerm ? dryingLocs : undefined,
-                  drying_start_at: skipFerm ? (localToIso(dryingStartTimeInput.value) || undefined) : undefined,
-                  notes: notesInput.value || null,
-                  infusion_id: chosenInfusion ? chosenInfusion.id : null,
-                  infusion_pct: chosenInfusion ? infusionPct : null,
-                  initial_assignments,
-                }));
-                const lotInfo = r && r.lot;
-                const code = (lotInfo && (lotInfo.bache_code || lotInfo.lot_code)) || bacheCode;
-
-                // Fuente de materia en una llamada aparte, a propósito:
-                // así la creación del bache no cambia en nada y un fallo
-                // acá no pierde el bache — queda listable en "lotes sin
-                // fuente" y se completa después.
-                const originVal = originSelect.value;
-                if (originVal && lotInfo && lotInfo.id) {
-                  const originKg = Number(originKgInput.value) || kg;
-                  const payload = {
-                    production_lot_id: lotInfo.id,
-                    kg: originKg,
-                    entry_stage: chosenStage,
-                  };
-                  if (originVal === 'own') payload.cost_basis = 'own';
-                  else if (originVal === 'byproduct') payload.cost_basis = 'byproduct';
-                  else if (originVal.startsWith('pool:')) {
-                    payload.cost_basis = 'purchase_pool';
-                    payload.pool_key = originVal.slice(5);
-                  } else if (originVal.startsWith('rec:')) {
-                    payload.cost_basis = 'purchase_identified';
-                    payload.reception_id = originVal.slice(4);
-                  }
-                  try {
-                    const sr = await api.lotSourcesCreate(payload);
-                    if (sr && sr.warning) toast(sr.warning, 'warning', 9000);
-                  } catch (e) {
-                    toast(`Bache ${code} creado, pero no se registró el origen de la materia: ${e.message}. `
-                      + 'Complétalo desde el bache.', 'warning', 9000);
-                  }
-                }
-                const assignedCount = ((r && r.assignments) || []).length;
-                toast(`Lote ${code} creado${assignedCount ? ` · ${assignedCount} pedido(s) asignado(s)` : ''}`, 'success');
-                close({ ok: true });
-                // El reload sucede después de cerrar el modal para no
-                // bloquear el feedback visual al usuario.
-                reloadLots().catch((err) => toast(`No se pudo refrescar: ${err.message}`, 'error'));
-              } catch (e) {
-                console.error('lotCreate failed', e, e?.detail);
-                const detail = e?.detail && typeof e.detail === 'object'
-                  ? ` (${e.detail.detail || e.detail.message || e.code || ''})`
-                  : '';
-                toast(`No se pudo crear el lote: ${e.message || 'error desconocido'}${detail}`, 'error', 8000);
-              }
-            },
-          }, ['Crear lote']),
-        ]),
-      ]);
-
-      refreshStageUI();
-      return body;
-    }, { title: 'Nuevo lote', wide: true });
+  // El formulario vive en _lot-form.js porque "Cereza por procesar" usa
+  // el mismo: dos copias serían dos versiones de sus validaciones.
+  // Acá la materia se elige con el menú de origen, que es lo único que
+  // cambia respecto a la otra pantalla.
+  async function createLot() {
+    const r = await openLotFormModal({
+      refs,
+      varieties: allVarieties,
+      tanks: allTanks,
+      fermTypes: allFermTypes,
+      infusions: allInfusions,
+      origin: { pools: allPools, receptions: allRecs },
+    });
+    if (r && r.ok) {
+      reloadLots().catch((err) => toast(`No se pudo refrescar: ${err.message}`, 'error'));
+    }
+    return r;
   }
 
   // ---------- Assign lot to orders (post-creation) ----------
@@ -1734,16 +1200,21 @@ function humidityPillKind(h) {
 }
 
 // ───────────────────── helpers ──────────────────────
-// Pill de infusion para mostrar en cards/tablas. Tooltip incluye la
-// cantidad estimada de insumo segun el peso del stage de entrada.
+// Pill de infusion para mostrar en cards/tablas. El tooltip estima el
+// insumo sobre el peso que de verdad toca la infusion: en Honey que
+// entra en cereza, el despulpado (cereza / 2.1).
 function infusionPill(lot) {
   if (!lot.infusion_id || !lot.infusion_pct) return null;
   const name = lot.infusion_name || 'Infusión';
   const pct  = Number(lot.infusion_pct);
-  const baseKg = Number(lot.kg_cherry_input ?? lot.kg_despulpado_input ?? lot.kg_dried_output ?? 0);
-  const insumo = baseKg > 0 ? Math.round(baseKg * pct / 100 * 100) / 100 : 0;
-  const tooltip = baseKg > 0
-    ? `${name} ${pct}% sobre ${fmtKg(baseKg)} → ${fmtKg(insumo)} de insumo`
+  const kgInput = Number(lot.kg_cherry_input ?? lot.kg_despulpado_input ?? lot.kg_dried_output ?? 0);
+  // El % va sobre el peso que de verdad toca la infusión: en Honey
+  // entrando en cereza, el despulpado (cereza / 2.1).
+  const r = infusionAmountKg(kgInput, pct, stageOfLot(lot), lot.process_type);
+  const tooltip = r.kg > 0
+    ? `${name} ${pct}% sobre ${fmtKg(r.base)}`
+      + (r.divided ? ' despulpados (cereza ÷ 2.1)' : '')
+      + ` → ${fmtKg(r.kg)} de insumo`
     : `${name} ${pct}%`;
   return el('span', {
     class: 'ctrm-pill',
@@ -1760,14 +1231,6 @@ function stageLabelOf(lot) {
   return null;
 }
 
-function stageInputLabelOf(stage) {
-  return (STAGE_OPTIONS.find((s) => s.value === stage) || {}).inputLabel || 'kg de café';
-}
-
-function stageHintEmpty(stage) {
-  const div = INPUT_STAGE_DIVISORS[stage];
-  return `Verde esperado: ÷ ${div.toFixed(2)}`;
-}
 
 function meta(label, value) {
   return el('span', { class: 'inline-flex items-baseline gap-1' }, [
@@ -1797,14 +1260,25 @@ function assignModalBody(lot, candidates, close) {
 
   const inputs = new Map();
   const totalEl = el('strong', { class: 'font-mono text-navy', text: '0' });
-  const remEl   = el('strong', { class: 'font-mono', text: fmtKg(lotRemaining) });
+  const remEl   = el('strong', { class: 'font-mono', text: fmtKg2(lotRemaining) });
 
   function recalcTotal() {
     let total = 0;
     for (const inp of inputs.values()) total += Number(inp.value || 0);
-    totalEl.textContent = fmtKg(total);
-    remEl.textContent = fmtKg(lotRemaining - total);
+    totalEl.textContent = fmtKg2(total);
+    remEl.textContent = fmtKg2(lotRemaining - total);
     remEl.style.color = total > lotRemaining ? '#a8351c' : '';
+  }
+
+  // Lo que cabe en esta fila sin pasarse de nada. La aritmética vive en
+  // allocation.js: redondea hacia abajo, porque pasarse por un centavo
+  // de kg es un rechazo del backend y quedarse corto no.
+  function roomFor(orderId, orderRemaining) {
+    return roomForAllocation({
+      orderRemaining,
+      lotRemaining,
+      otherAllocations: sumOtherInputs(inputs, orderId),
+    });
   }
 
   const rows = candidates.map((o) => {
@@ -1818,7 +1292,7 @@ function assignModalBody(lot, candidates, close) {
       const v = Number(inp.value || 0);
       const surplus = v - o.remaining_kg;
       if (surplus > 0.001) {
-        surplusHint.textContent = `excedente +${fmtKg(surplus)}`;
+        surplusHint.textContent = `excedente +${fmtKg2(surplus)}`;
         surplusHint.removeAttribute('hidden');
       } else {
         surplusHint.setAttribute('hidden', 'true');
@@ -1835,9 +1309,9 @@ function assignModalBody(lot, candidates, close) {
           isFullCovered ? el('span', { class: 'ctrm-pill ok text-[10px]', text: 'Cubierto' }) : null,
         ]),
         el('div', { class: 'text-[11px] text-ink-500 font-mono' }, [
-          `Aceptado ${fmtKg(o.kg_green_accepted)} · Asignado ${fmtKg(o.allocated_kg)} · `,
+          `Aceptado ${fmtKg2(o.kg_green_accepted)} · Asignado ${fmtKg2(o.allocated_kg)} · `,
           el('strong', { class: 'text-ink-700' }, [
-            isFullCovered ? 'Solo excedente' : `Disponible ${fmtKg(o.remaining_kg)}`,
+            isFullCovered ? 'Solo excedente' : `Disponible ${fmtKg2(o.remaining_kg)}`,
           ]),
           ` · Entrega ${fmtDate(o.max_delivery_date)}`,
         ]),
@@ -1848,7 +1322,15 @@ function assignModalBody(lot, candidates, close) {
         el('button', {
           type: 'button',
           class: 'ctrm-btn ctrm-btn-soft ctrm-btn-xs',
-          onClick: () => { inp.value = String(Math.min(o.remaining_kg, lotRemaining - sumExcept(inputs, o.id))); inp.dispatchEvent(new Event('input')); },
+          title: 'Asignar todo lo que cabe, con sus decimales',
+          // String() de una resta de flotantes puede dar
+          // 668.5699999999999, que el input rechaza y el backend
+          // tampoco acepta. roomFor ya redondea a 2 decimales.
+          onClick: () => {
+            const room = roomFor(o.id, o.remaining_kg);
+            inp.value = room > 0 ? room.toFixed(2) : '0';
+            inp.dispatchEvent(new Event('input'));
+          },
         }, ['Llenar']),
       ]),
     ]);
@@ -1912,8 +1394,3 @@ function assignModalBody(lot, candidates, close) {
   ]);
 }
 
-function sumExcept(inputs, exceptId) {
-  let s = 0;
-  for (const [id, inp] of inputs) if (id !== exceptId) s += Number(inp.value || 0);
-  return s;
-}

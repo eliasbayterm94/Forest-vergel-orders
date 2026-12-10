@@ -614,7 +614,7 @@ export async function editBacheModal(lot) {
     const infPctInput = el('input', {
       type: 'number', min: '0.5', step: '0.5', max: '100',
       value: lot.infusion_pct != null ? String(lot.infusion_pct) : '',
-      placeholder: '% sobre el peso de entrada',
+      placeholder: '% sobre el peso del café',
       class: 'ctrm-input mono',
     });
     const infPctWrap = el('div', { class: 'mt-2', hidden: chosenInfusion ? undefined : 'true' }, [

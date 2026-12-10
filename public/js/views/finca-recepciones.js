@@ -416,6 +416,23 @@ export async function fincaRecepcionesView() {
     }
   });
 
+  // Corregir una entrega mal digitada. Si ya se mandó a procesar, el
+  // servidor responde 409 y el mensaje dice que hay que pedirle a un
+  // admin — esa es la autorización, no un permiso que se adivine acá.
+  async function editReception(r) {
+    const changed = await editReceptionModal(r, suppliers);
+    if (!changed) return;
+    try {
+      const res = await api.receptionsUpdate({ id: r.id, ...changed });
+      toast(`Recepción ${res.reception.reception_code} corregida · ${fmtKg2(res.reception.kg_net)} netos`,
+        'success', 5000);
+      if (res.warning) toast(res.warning, 'warning', 12000);
+      await reload();
+    } catch (e) {
+      toast(e.message || 'No se pudo corregir la recepción', 'error', 12000);
+    }
+  }
+
   async function reload() {
     const [p, r] = await Promise.all([
       api.costPoolsList({}).catch(() => ({ pools: [] })),
@@ -475,7 +492,7 @@ export async function fincaRecepcionesView() {
         ]),
         el('div', { class: 'space-y-3' }, [preview, poolsPanel(pools)]),
       ]),
-      receptionsTable(receptions, suppliers),
+      receptionsTable(receptions, suppliers, editReception),
     );
     refresh();
   }
@@ -525,7 +542,7 @@ function poolsPanel(pools) {
   ]);
 }
 
-function receptionsTable(receptions, suppliers) {
+function receptionsTable(receptions, suppliers, onEdit) {
   if (!receptions || receptions.length === 0) {
     return el('div', { class: 'ctrm-card ctrm-card-pad mt-4 text-center' }, [
       el('p', { class: 'text-[12px] text-ink-300 italic', text: 'Todavía no hay recepciones registradas.' }),
@@ -552,6 +569,7 @@ function receptionsTable(receptions, suppliers) {
       { label: 'Pagado', sortGetter: (r) => Number(r.amount_paid_cop || 0), cls: 'text-right' },
       { label: '$/kg neto', sortGetter: (r) => costPerNet(r) ?? -1, cls: 'text-right' },
       { label: 'Pool', sortGetter: (r) => r.pool_key || '' },
+      { label: '' },
       { label: '' },
     ],
     items: receptions,
@@ -588,6 +606,11 @@ function receptionsTable(receptions, suppliers) {
           perNet == null ? '—' : el('span', { class: short > 0.0005 ? 'text-warn font-semibold' : '' }, [cop(perNet)])),
         cell('Pool', 'px-2 py-2 font-mono text-[11px]', r.pool_key || 'identificado'),
         cell('', 'px-2 py-2 text-right', mailDraftButton(r, suppliers)),
+        cell('', 'px-2 py-2 text-right', el('button', {
+          class: 'ctrm-btn ctrm-btn-soft ctrm-btn-xs', type: 'button',
+          title: 'Corregir kg, flotes, precio o descuento de esta entrega',
+          onClick: () => onEdit(r),
+        }, ['Editar'])),
       ]);
     },
   });
@@ -712,4 +735,191 @@ function mailDraftButton(reception, suppliers) {
     toast('Borrador abierto en tu correo. Revísalo, agrega los destinatarios y envíalo.', 'info', 6000);
   });
   return btn;
+}
+
+/**
+ * Modal para corregir una recepción.
+ *
+ * Solo manda los campos que realmente cambiaron: el servidor mezcla el
+ * parche sobre la fila actual y valida el resultado, así que mandar todo
+ * sin necesidad solo aumenta las formas de romper algo.
+ *
+ * La cadena de pesaje se recalcula igual que al crear: si hay balanza y
+ * lonas, los kg de café salen de la resta y no se digitan.
+ */
+function editReceptionModal(r, suppliers) {
+  return openModal(({ close }) => {
+    const num = (v) => (v == null || v === '' ? '' : String(v));
+
+    const scaleInput = el('input', { type: 'number', min: '0', step: '0.01', class: 'ctrm-input mono',
+                                     value: num(r.kg_scale_gross) });
+    const sacksInput = el('input', { type: 'number', min: '0', step: '1', class: 'ctrm-input mono',
+                                     value: num(r.sacks_count) });
+    const tareInput = el('input', { type: 'number', min: '0', max: '5', step: '0.001', class: 'ctrm-input mono',
+                                    value: r.tare_per_sack_kg == null ? String(DEFAULT_TARE) : num(r.tare_per_sack_kg) });
+    const grossInput = el('input', { type: 'number', min: '0', step: '0.01', class: 'ctrm-input mono',
+                                     value: num(r.kg_gross) });
+    const chainNote = el('p', { class: 'text-[11px] text-ink-500 mt-1' });
+
+    const hasChain = () => scaleInput.value !== '' && sacksInput.value !== ''
+      && Number(scaleInput.value) > 0 && Number(sacksInput.value) >= 0;
+    function syncChain() {
+      clear(chainNote);
+      if (!hasChain()) {
+        grossInput.removeAttribute('readonly');
+        grossInput.classList.remove('bg-cream');
+        chainNote.append(document.createTextNode('Sin detalle de pesaje: los kg de café se escriben directo.'));
+        return;
+      }
+      const tare = Math.round(Number(sacksInput.value) * Number(tareInput.value) * 100) / 100;
+      const net = Math.round((Number(scaleInput.value) - tare) * 100) / 100;
+      grossInput.value = net > 0 ? net.toFixed(2) : '';
+      grossInput.setAttribute('readonly', 'true');
+      grossInput.classList.add('bg-cream');
+      chainNote.append(document.createTextNode(
+        `${fmtKg2(Number(scaleInput.value))} − ${sacksInput.value} × ${tareInput.value} kg (${fmtKg2(tare)}) = ${fmtKg2(net)}`));
+    }
+    for (const i of [scaleInput, sacksInput, tareInput]) i.addEventListener('input', syncChain);
+
+    // El tipo del proveedor decide si lleva precio: cambiarlo cambia el
+    // camino de costeo, así que el formulario tiene que mostrar u
+    // ocultar el precio al vuelo y mandar el cambio COMPLETO.
+    const supSelect = el('select', { class: 'ctrm-select' },
+      (suppliers || []).map((x) => el('option', {
+        value: x.id, selected: x.id === r.supplier_id,
+      }, [`${x.name}${x.kind === 'own' ? ' (la finca)' : ''}`])));
+    const supNote = el('p', { class: 'text-[11px] text-ink-500 mt-1' });
+
+    const kindOf = (id) => {
+      const x = (suppliers || []).find((y) => y.id === id);
+      return x ? x.kind : null;
+    };
+    const isOwn = () => kindOf(supSelect.value) === 'own';
+    const priceInput = el('input', { type: 'number', min: '0', step: '0.01', class: 'ctrm-input mono',
+                                     value: num(r.price_per_kg) });
+    const discInput = el('input', { type: 'number', min: '0', max: '100', step: '0.1', class: 'ctrm-input mono',
+                                    value: r.discount_pct == null ? '' : String(Math.round(Number(r.discount_pct) * 1000) / 10) });
+    const priceWrap = el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
+      labelled('Precio por kg', priceInput),
+      labelled('Descuento %', discInput),
+    ]);
+    const poolNote = el('p', { class: 'text-[11px] text-crit mt-1' });
+
+    function syncSupplier() {
+      clear(supNote);
+      clear(poolNote);
+      if (isOwn()) {
+        priceWrap.setAttribute('hidden', 'true');
+        priceInput.value = '';
+        discInput.value = '';
+        supNote.append(document.createTextNode(
+          'Café propio: no lleva precio de compra, lo cobra la tarifa T2 en la salida en seco.'));
+        // El propio no va a un pool, y el pool no se edita desde acá.
+        if (r.pool_key) {
+          poolNote.append(document.createTextNode(
+            `Esta entrega está en el pool "${r.pool_key}" y el café propio no va a un pool. `
+            + 'Hay que sacarla del pool antes de pasarla a propio.'));
+        }
+      } else {
+        priceWrap.removeAttribute('hidden');
+        supNote.append(document.createTextNode('Compra a un tercero: necesita precio por kg.'));
+      }
+    }
+    supSelect.addEventListener('change', syncSupplier);
+
+    const bpKgNow = Number((r.byproduct_summary && r.byproduct_summary.kg_byproduct) || 0);
+    const bpInput = el('input', { type: 'number', min: '0', step: '0.01', class: 'ctrm-input mono',
+                                  value: bpKgNow > 0 ? String(bpKgNow) : '' });
+    const bpMeasured = (r.byproducts && r.byproducts[0] && r.byproducts[0].measurement) || 'weighed';
+    const bpSelect = el('select', { class: 'ctrm-select' }, [
+      el('option', { value: 'weighed', selected: bpMeasured === 'weighed' }, ['Pesados']),
+      el('option', { value: 'estimated', selected: bpMeasured === 'estimated' }, ['Estimados']),
+    ]);
+
+    const convInput = el('input', { type: 'number', min: '0', max: '1', step: '0.001', class: 'ctrm-input mono',
+                                    value: num(r.cherry_to_pulped_ratio) });
+    const brixInput = el('input', { type: 'number', min: '0', max: '100', step: '0.1', class: 'ctrm-input mono',
+                                    value: num(r.brix_pct) });
+    const phInput = el('input', { type: 'number', min: '0', max: '14', step: '0.01', class: 'ctrm-input mono',
+                                  value: num(r.ph) });
+
+    const saveBtn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' }, ['Guardar corrección']);
+    saveBtn.addEventListener('click', () => {
+      const fields = {};
+      const put = (key, raw, current, transform = (x) => Number(x)) => {
+        const empty = raw === '' || raw == null;
+        const next = empty ? null : transform(raw);
+        const cur = current == null ? null : Number(current);
+        if (next === null && cur === null) return;
+        if (next !== null && cur !== null && Math.abs(next - cur) < 1e-9) return;
+        fields[key] = next;
+      };
+
+      put('kg_gross', grossInput.value, r.kg_gross);
+      put('kg_scale_gross', scaleInput.value, r.kg_scale_gross);
+      put('sacks_count', sacksInput.value, r.sacks_count);
+      put('tare_per_sack_kg', hasChain() ? tareInput.value : '', r.tare_per_sack_kg);
+      // El proveedor y el precio van JUNTOS: el servidor exige que el
+      // cambio venga completo en vez de borrar el precio por detrás.
+      if (supSelect.value !== r.supplier_id) fields.supplier_id = supSelect.value;
+      if (isOwn()) {
+        if (r.price_per_kg != null) fields.price_per_kg = null;
+        if (Number(r.discount_pct) > 0) fields.discount_pct = 0;
+      } else {
+        put('price_per_kg', priceInput.value, r.price_per_kg);
+        put('discount_pct', discInput.value, r.discount_pct, (x) => Number(x) / 100);
+      }
+      put('cherry_to_pulped_ratio', convInput.value, r.cherry_to_pulped_ratio);
+      put('brix_pct', brixInput.value, r.brix_pct);
+      put('ph', phInput.value, r.ph);
+
+      const payload = {};
+      if (Object.keys(fields).length > 0) payload.fields = fields;
+
+      const bpNext = bpInput.value === '' ? 0 : Number(bpInput.value);
+      if (Math.abs(bpNext - bpKgNow) > 0.005 || (bpNext > 0 && bpSelect.value !== bpMeasured)) {
+        payload.byproduct = bpNext > 0 ? { kg: bpNext, measurement: bpSelect.value } : { kg: 0 };
+      }
+
+      if (!payload.fields && !payload.byproduct) { toast('No cambiaste nada', 'info'); return; }
+      close(payload);
+    });
+
+    syncChain();
+    syncSupplier();
+
+    return el('div', { class: 'space-y-3' }, [
+      el('p', { class: 'text-[12px] text-ink-500',
+        text: `${r.reception_code} · ${fmtDate(r.received_date)}`
+            + (r.pool_key ? ` · pool ${r.pool_key}` : '') }),
+      el('p', { class: 'text-[11px] text-ink-500',
+        text: 'Si esta entrega ya se mandó a procesar, el sistema no te va a dejar: el costo de esos '
+            + 'baches se calculó con estos números y hay que pedirle a un admin.' }),
+      el('div', { class: 'grid grid-cols-2 sm:grid-cols-4 gap-3' }, [
+        labelled('kg bruto (balanza)', scaleInput),
+        labelled('No. lonas', sacksInput),
+        labelled('kg por lona', tareInput),
+        labelled('kg neto de café', grossInput),
+      ]),
+      chainNote,
+      el('div', {}, [labelled('Proveedor', supSelect), supNote, poolNote]),
+      priceWrap,
+      el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
+        labelled('Flotes (kg) — 0 los borra', bpInput),
+        labelled('Medición', bpSelect),
+      ]),
+      el('details', { class: 'border-t border-sand pt-2' }, [
+        el('summary', { class: 'eyebrow text-[10px] cursor-pointer', text: 'Calidad de la entrega' }),
+        el('div', { class: 'grid grid-cols-1 sm:grid-cols-3 gap-3 mt-2' }, [
+          labelled('Conversión cereza → despulpado', convInput),
+          labelled('Brix %', brixInput),
+          labelled('pH', phInput),
+        ]),
+      ]),
+      el('div', { class: 'flex justify-end gap-2 pt-1' }, [
+        el('button', { class: 'ctrm-btn', type: 'button', onClick: () => close(null) }, ['Cancelar']),
+        saveBtn,
+      ]),
+    ]);
+  }, { title: 'Corregir recepción', wide: true });
 }
