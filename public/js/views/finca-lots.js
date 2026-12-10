@@ -4,7 +4,7 @@ import { toast } from '../ui/toast.js';
 import { openModal, confirmModal } from '../ui/modal.js';
 import { createCombobox, createMultiCombobox } from '../ui/combobox.js';
 import { listView } from '../ui/list.js';
-import { fmtKg, fmtDate, statusLabel, statusPillKind } from '../ui/format.js';
+import { fmtKg, fmtKg2, fmtDate, statusLabel, statusPillKind } from '../ui/format.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { emptyStateCard } from '../ui/empty.js';
@@ -16,6 +16,7 @@ import {
   stageInputLabelOf, stageHintEmpty,
 } from './_lot-form.js';
 import { infusionAmountKg, stageOfLot } from '../infusion.js';
+import { roomForAllocation, sumOtherInputs } from '../allocation.js';
 import {
   NEXT_TRANSITIONS, INPUT_STAGE_DIVISORS, KG_PER_SACO,
   advanceStatus as advanceStatusShared,
@@ -1259,14 +1260,25 @@ function assignModalBody(lot, candidates, close) {
 
   const inputs = new Map();
   const totalEl = el('strong', { class: 'font-mono text-navy', text: '0' });
-  const remEl   = el('strong', { class: 'font-mono', text: fmtKg(lotRemaining) });
+  const remEl   = el('strong', { class: 'font-mono', text: fmtKg2(lotRemaining) });
 
   function recalcTotal() {
     let total = 0;
     for (const inp of inputs.values()) total += Number(inp.value || 0);
-    totalEl.textContent = fmtKg(total);
-    remEl.textContent = fmtKg(lotRemaining - total);
+    totalEl.textContent = fmtKg2(total);
+    remEl.textContent = fmtKg2(lotRemaining - total);
     remEl.style.color = total > lotRemaining ? '#a8351c' : '';
+  }
+
+  // Lo que cabe en esta fila sin pasarse de nada. La aritmética vive en
+  // allocation.js: redondea hacia abajo, porque pasarse por un centavo
+  // de kg es un rechazo del backend y quedarse corto no.
+  function roomFor(orderId, orderRemaining) {
+    return roomForAllocation({
+      orderRemaining,
+      lotRemaining,
+      otherAllocations: sumOtherInputs(inputs, orderId),
+    });
   }
 
   const rows = candidates.map((o) => {
@@ -1280,7 +1292,7 @@ function assignModalBody(lot, candidates, close) {
       const v = Number(inp.value || 0);
       const surplus = v - o.remaining_kg;
       if (surplus > 0.001) {
-        surplusHint.textContent = `excedente +${fmtKg(surplus)}`;
+        surplusHint.textContent = `excedente +${fmtKg2(surplus)}`;
         surplusHint.removeAttribute('hidden');
       } else {
         surplusHint.setAttribute('hidden', 'true');
@@ -1297,9 +1309,9 @@ function assignModalBody(lot, candidates, close) {
           isFullCovered ? el('span', { class: 'ctrm-pill ok text-[10px]', text: 'Cubierto' }) : null,
         ]),
         el('div', { class: 'text-[11px] text-ink-500 font-mono' }, [
-          `Aceptado ${fmtKg(o.kg_green_accepted)} · Asignado ${fmtKg(o.allocated_kg)} · `,
+          `Aceptado ${fmtKg2(o.kg_green_accepted)} · Asignado ${fmtKg2(o.allocated_kg)} · `,
           el('strong', { class: 'text-ink-700' }, [
-            isFullCovered ? 'Solo excedente' : `Disponible ${fmtKg(o.remaining_kg)}`,
+            isFullCovered ? 'Solo excedente' : `Disponible ${fmtKg2(o.remaining_kg)}`,
           ]),
           ` · Entrega ${fmtDate(o.max_delivery_date)}`,
         ]),
@@ -1310,7 +1322,15 @@ function assignModalBody(lot, candidates, close) {
         el('button', {
           type: 'button',
           class: 'ctrm-btn ctrm-btn-soft ctrm-btn-xs',
-          onClick: () => { inp.value = String(Math.min(o.remaining_kg, lotRemaining - sumExcept(inputs, o.id))); inp.dispatchEvent(new Event('input')); },
+          title: 'Asignar todo lo que cabe, con sus decimales',
+          // String() de una resta de flotantes puede dar
+          // 668.5699999999999, que el input rechaza y el backend
+          // tampoco acepta. roomFor ya redondea a 2 decimales.
+          onClick: () => {
+            const room = roomFor(o.id, o.remaining_kg);
+            inp.value = room > 0 ? room.toFixed(2) : '0';
+            inp.dispatchEvent(new Event('input'));
+          },
         }, ['Llenar']),
       ]),
     ]);
@@ -1374,8 +1394,3 @@ function assignModalBody(lot, candidates, close) {
   ]);
 }
 
-function sumExcept(inputs, exceptId) {
-  let s = 0;
-  for (const [id, inp] of inputs) if (id !== exceptId) s += Number(inp.value || 0);
-  return s;
-}

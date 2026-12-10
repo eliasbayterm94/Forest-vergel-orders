@@ -18,10 +18,11 @@ import { el } from '../ui/el.js';
 import { toast } from '../ui/toast.js';
 import { openModal } from '../ui/modal.js';
 import { createCombobox, createMultiCombobox } from '../ui/combobox.js';
-import { fmtKg, fmtDate } from '../ui/format.js';
+import { fmtKg, fmtKg2, fmtDate } from '../ui/format.js';
 import { withBusy } from '../ui/busy.js';
 import { api } from '../api.js';
 import { infusionAmountKg } from '../infusion.js';
+import { roomForAllocation, sumOtherInputs } from '../allocation.js';
 import { INPUT_STAGE_DIVISORS } from './_bache-actions.js';
 
 export const PROCESS_TYPES = ['Natural', 'Honey', 'Lavado'];
@@ -403,6 +404,16 @@ export function openLotFormModal(opts = {}) {
         }
       }
 
+      // Lo que cabe en una fila sin pasarse. Acá el tope del bache es
+      // el verde ESPERADO, porque el bache todavía no existe.
+      function roomForOrder(orderId, orderRemaining) {
+        return roomForAllocation({
+          orderRemaining,
+          lotRemaining: Number(kgInput.value || 0) / INPUT_STAGE_DIVISORS[chosenStage],
+          otherAllocations: sumOtherInputs(assignmentInputs, orderId),
+        });
+      }
+
       function renderCandidates() {
         assignWrap.innerHTML = '';
         assignmentInputs.clear();
@@ -417,6 +428,17 @@ export function openLotFormModal(opts = {}) {
             class: 'ctrm-input mono w-24 text-right py-1',
           });
           assignmentInputs.set(o.id, inp);
+          // El disponible casi nunca es redondo. Escribir a mano el
+          // número que se ve redondeado es lo que hacía que el backend
+          // rechazara la asignación por centavos de kg.
+          const fillBtn = el('button', {
+            class: 'ctrm-btn ctrm-btn-soft ctrm-btn-xs', type: 'button',
+            title: 'Asignar todo lo que cabe, con sus decimales',
+            onClick: () => {
+              const room = roomForOrder(o.id, o.remaining_kg);
+              inp.value = room > 0 ? room.toFixed(2) : '0';
+            },
+          }, ['Llenar']);
           assignWrap.append(el('div', { class: 'flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-sand last:border-b-0' }, [
             el('div', { class: 'min-w-0 flex-1' }, [
               el('div', { class: 'flex items-center gap-2 mb-0.5' }, [
@@ -424,12 +446,12 @@ export function openLotFormModal(opts = {}) {
                 el('span', { class: 'text-[12px] text-ink-700 truncate', text: o.reference_name || '' }),
               ]),
               el('div', { class: 'text-[11px] text-ink-500 font-mono' }, [
-                `Aceptado ${fmtKg(o.kg_green_accepted)} · Asignado ${fmtKg(o.allocated_kg)} · `,
-                el('strong', { class: 'text-ink-700' }, [`Disponible ${fmtKg(o.remaining_kg)}`]),
+                `Aceptado ${fmtKg2(o.kg_green_accepted)} · Asignado ${fmtKg2(o.allocated_kg)} · `,
+                el('strong', { class: 'text-ink-700' }, [`Disponible ${fmtKg2(o.remaining_kg)}`]),
                 ` · Entrega ${fmtDate(o.max_delivery_date)}`,
               ]),
             ]),
-            inp,
+            el('div', { class: 'flex items-center gap-1' }, [inp, fillBtn]),
           ]));
         }
         assignWrap.append(el('p', { class: 'ctrm-hint mt-2', text: 'Opcional: indica cuántos kg verde de este lote se asignan a cada pedido. Se puede ajustar después.' }));
@@ -538,7 +560,7 @@ export function openLotFormModal(opts = {}) {
               const greenExpected = kg / INPUT_STAGE_DIVISORS[chosenStage];
               const totalAlloc = initial_assignments.reduce((s, a) => s + a.kg_green_allocated, 0);
               if (totalAlloc > greenExpected + 0.001) {
-                toast(`Asignaciones (${fmtKg(totalAlloc)}) exceden verde esperado (${fmtKg(greenExpected)})`, 'warning', 4500);
+                toast(`Asignaciones (${fmtKg2(totalAlloc)}) exceden verde esperado (${fmtKg2(greenExpected)})`, 'warning', 4500);
                 return;
               }
 
