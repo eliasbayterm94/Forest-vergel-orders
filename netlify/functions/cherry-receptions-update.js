@@ -98,6 +98,26 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
     );
   }
 
+  // ── Cambiar el pool con consumos de por medio va por su propio
+  // camino ───────────────────────────────────────────────────────────
+  // Un consumo de pool apunta al POOL, no a la recepción. Si la
+  // recepción se va a otro pool y los consumos se quedan, el pool nuevo
+  // reporta un saldo que no descuenta lo ya consumido, y esos kg quedan
+  // apuntando a un pool que puede no aparecer en ningún listado
+  // (listPoolKeys deriva los pools de las recepciones). Por eso acá se
+  // rechaza: mover el pool es una operación aparte que también mueve
+  // los consumos y les recalcula el precio.
+  if (fields.pool_key !== undefined
+      && (fields.pool_key || null) !== (current.pool_key || null)
+      && consumption.consumed) {
+    return conflict(
+      `La recepción ${current.reception_code} ya se mandó a procesar `
+      + `(${consumption.kg_drawn} kg en ${consumption.lot_codes.join(', ')}), así que cambiarle el `
+      + 'pool tiene que mover también esos consumos. Usa "Corregir pool" desde la recepción.',
+      'POOL_CHANGE_NEEDS_MIGRATION',
+    );
+  }
+
   // ── El proveedor nuevo, si lo cambian ──────────────────────────────
   let newSupplier = null;
   if (fields.supplier_id !== undefined && fields.supplier_id !== current.supplier_id) {

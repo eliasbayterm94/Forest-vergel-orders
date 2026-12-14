@@ -371,3 +371,45 @@ test('editar: un rol de Forest no puede', async () => {
   const r = await update(postEvent({ id: REC, fields: { kg_gross: 1200 } }, { role: 'forest' }));
   assert.equal(parseRes(r).status, 403);
 });
+
+test('editar: cambiar el pool de algo ya consumido se manda a su propio camino', async () => {
+  // Si la recepción se va a otro pool y los consumos se quedan, el pool
+  // nuevo reporta un saldo que no descuenta lo ya consumido y esos kg
+  // quedan apuntando a un pool que puede no aparecer en ningún listado.
+  setFake(fixture({
+    cherry_receptions: [{
+      id: REC, reception_code: 'REC-0001', supplier_id: SUP_MZ, received_date: '2026-12-10',
+      entry_stage: 'cereza', kg_gross: 1000, price_per_kg: 3900, discount_pct: 0,
+      amount_paid_cop: 3900000, pool_key: 'regional', notes: null,
+      kg_scale_gross: null, sacks_count: null, tare_per_sack_kg: null,
+      cherry_to_pulped_ratio: null, brix_pct: null, ph: null,
+    }],
+    lot_byproducts: [],
+    lot_input_sources: [
+      { id: 'd1', production_lot_id: LOT, reception_id: null, pool_key: 'regional', kg: 300,
+        entry_stage: 'cereza', cost_basis: 'purchase_pool', drawn_at: '2026-12-12T10:00:00Z' },
+    ],
+  }));
+  const r = parseRes(await update(asAdmin({ id: REC, fields: { pool_key: 'borbon-rosado' } })));
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'POOL_CHANGE_NEEDS_MIGRATION');
+  assert.match(r.body.error, /Corregir pool/);
+});
+
+test('editar: sin consumos, el pool sí se cambia desde acá', async () => {
+  const fake = fixture({
+    cherry_receptions: [{
+      id: REC, reception_code: 'REC-0001', supplier_id: SUP_MZ, received_date: '2026-12-10',
+      entry_stage: 'cereza', kg_gross: 1000, price_per_kg: 3900, discount_pct: 0,
+      amount_paid_cop: 3900000, pool_key: 'regional', notes: null,
+      kg_scale_gross: null, sacks_count: null, tare_per_sack_kg: null,
+      cherry_to_pulped_ratio: null, brix_pct: null, ph: null,
+    }],
+    lot_byproducts: [],
+    lot_input_sources: [],
+  });
+  setFake(fake);
+  const r = parseRes(await update(asFinca({ id: REC, fields: { pool_key: 'borbon-rosado' } })));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.reception.pool_key, 'borbon-rosado');
+});

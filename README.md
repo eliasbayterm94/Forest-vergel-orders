@@ -289,6 +289,25 @@ lab failed. An estimated floater weight is labelled as estimated, so it is never
 No recipients are embedded: the list changes, and putting it in the frontend would hand addresses
 to everyone who opens the screen.
 
+**Correcting a reception's pool** (`/finca/recepciones` → Pool) is its own operation, not a field on
+the edit form. A pool draw points at the POOL, not at a reception — that is the whole point of a
+pool, since there is no certainty of kg per supplier. Move the reception and leave the draws and the
+destination pool reports a balance that does not subtract what was already drawn, while those kg
+point at a pool that may appear in no listing at all, because pools are derived from receptions.
+
+So the operation moves the draws too, and re-derives each one's frozen price from a replay of the
+correct pool at the moment it was drawn. The freeze protects against tariff drift, not against
+fixing a mis-keyed field. Which draws move:
+
+- reception is the ONLY one in the old pool → all of its draws came from it, so they all move
+- the old pool holds other receptions → nothing is guessed: the affected draws are listed and the
+  operator picks
+
+A batch whose cost is already closed is NOT re-costed — its snapshot is immutable — and the
+response names it so the dry exit can be undone if the new price should apply. Changing `pool_key`
+through the ordinary reception edit is refused whenever draws exist, so there is one way to do it
+and it is the one that handles them.
+
 **Cereza por procesar** (`/finca/por-procesar`) is the stage between coffee arriving and a batch
 starting. It needs no table: available kg are derived as `coffee kg − floaters − already drawn`, and
 the mass balance is

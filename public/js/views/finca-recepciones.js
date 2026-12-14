@@ -433,6 +433,18 @@ export async function fincaRecepcionesView() {
     }
   }
 
+  // Corregir un pool mal elegido. Operación aparte porque también mueve
+  // los consumos: si la recepción se va y ellos se quedan, el pool nuevo
+  // reporta un saldo que no descuenta lo ya consumido y esos kg quedan
+  // apuntando a un pool que puede no aparecer en ningún listado.
+  async function fixPool(r) {
+    const done = await fixPoolModal(r, pools);
+    if (!done) return;
+    toast(done.message, 'success', 7000);
+    if (done.warning) toast(done.warning, 'warning', 12000);
+    await reload();
+  }
+
   async function reload() {
     const [p, r] = await Promise.all([
       api.costPoolsList({}).catch(() => ({ pools: [] })),
@@ -492,7 +504,7 @@ export async function fincaRecepcionesView() {
         ]),
         el('div', { class: 'space-y-3' }, [preview, poolsPanel(pools)]),
       ]),
-      receptionsTable(receptions, suppliers, editReception),
+      receptionsTable(receptions, suppliers, editReception, fixPool),
     );
     refresh();
   }
@@ -542,7 +554,7 @@ function poolsPanel(pools) {
   ]);
 }
 
-function receptionsTable(receptions, suppliers, onEdit) {
+function receptionsTable(receptions, suppliers, onEdit, onFixPool) {
   if (!receptions || receptions.length === 0) {
     return el('div', { class: 'ctrm-card ctrm-card-pad mt-4 text-center' }, [
       el('p', { class: 'text-[12px] text-ink-300 italic', text: 'Todavía no hay recepciones registradas.' }),
@@ -569,6 +581,7 @@ function receptionsTable(receptions, suppliers, onEdit) {
       { label: 'Pagado', sortGetter: (r) => Number(r.amount_paid_cop || 0), cls: 'text-right' },
       { label: '$/kg neto', sortGetter: (r) => costPerNet(r) ?? -1, cls: 'text-right' },
       { label: 'Pool', sortGetter: (r) => r.pool_key || '' },
+      { label: '' },
       { label: '' },
       { label: '' },
     ],
@@ -611,6 +624,15 @@ function receptionsTable(receptions, suppliers, onEdit) {
           title: 'Corregir kg, flotes, precio o descuento de esta entrega',
           onClick: () => onEdit(r),
         }, ['Editar'])),
+        // Corregir el pool es su propia operación: también mueve los
+        // consumos y les recalcula el precio.
+        cell('', 'px-2 py-2 text-right', r.pool_key
+          ? el('button', {
+              class: 'ctrm-btn ctrm-btn-soft ctrm-btn-xs whitespace-nowrap', type: 'button',
+              title: 'Mover esta entrega a otro pool, llevándose sus consumos',
+              onClick: () => onFixPool(r),
+            }, ['Pool'])
+          : ''),
       ]);
     },
   });
@@ -922,4 +944,167 @@ function editReceptionModal(r, suppliers) {
       ]),
     ]);
   }, { title: 'Corregir recepción', wide: true });
+}
+
+/**
+ * Modal para corregir el pool de una recepción.
+ *
+ * Dos pasos a propósito: primero se elige el pool y se ve QUÉ va a
+ * pasar — cuáles consumos se mueven, a qué precio quedan, cuáles baches
+ * ya tienen el costo cerrado — y solo después se confirma. Mover
+ * consumos cambia el costo de baches, así que no se hace a ciegas.
+ *
+ * Si el pool viejo tenía más recepciones, el servidor no adivina cuáles
+ * consumos salieron de esta: devuelve la lista y acá se marcan.
+ */
+function fixPoolModal(r, pools) {
+  return openModal(({ close }) => {
+    const keys = [...new Set((pools || []).map((p) => p.pool_key).filter(Boolean))]
+      .filter((k) => k !== r.pool_key);
+
+    const poolSelect = el('select', { class: 'ctrm-select' }, [
+      el('option', { value: '' }, ['Elige el pool correcto…']),
+      ...keys.map((k) => el('option', { value: k }, [k])),
+      el('option', { value: '__new__' }, ['Otro…']),
+    ]);
+    const poolNewInput = el('input', {
+      type: 'text', class: 'ctrm-input mono', placeholder: 'ej: borbon-rosado', hidden: true,
+    });
+    poolSelect.addEventListener('change', () => {
+      if (poolSelect.value === '__new__') poolNewInput.removeAttribute('hidden');
+      else poolNewInput.setAttribute('hidden', 'true');
+    });
+
+    const panel = el('div', { class: 'space-y-2' });
+    const actions = el('div', { class: 'flex justify-end gap-2 pt-1' });
+    // Las casillas de los consumos, cuando hay que elegir.
+    let drawBoxes = null;
+
+    function targetPool() {
+      if (poolSelect.value === '__new__') return poolNewInput.value.trim().toLowerCase();
+      return poolSelect.value;
+    }
+
+    function paintActions(onNext, label) {
+      clear(actions);
+      const next = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' }, [label]);
+      next.addEventListener('click', () => onNext(next));
+      actions.append(
+        el('button', { class: 'ctrm-btn', type: 'button', onClick: () => close(null) }, ['Cancelar']),
+        next,
+      );
+    }
+
+    async function preview(btn, drawIds) {
+      const newPool = targetPool();
+      if (!newPool) { toast('Elige el pool correcto', 'warning'); return; }
+      try {
+        const res = await withBusy(btn, 'Revisando…', () => api.receptionPoolChange({
+          id: r.id, new_pool_key: newPool, ...(drawIds ? { draw_ids: drawIds } : {}),
+        }));
+        if (res.needs_selection) { paintSelection(res); return; }
+        paintPreview(res, drawIds);
+      } catch (e) {
+        toast(e.message || 'No se pudo revisar el cambio', 'error', 10000);
+      }
+    }
+
+    function paintSelection(res) {
+      clear(panel);
+      drawBoxes = new Map();
+      panel.append(
+        el('p', { class: 'text-[12px] text-crit', text: res.message }),
+        ...res.draws.map((d) => {
+          const box = el('input', { type: 'checkbox', class: 'mr-2' });
+          drawBoxes.set(d.id, box);
+          return el('label', {
+            class: 'flex items-center gap-2 py-1.5 border-t border-sand text-[12px]',
+          }, [
+            box,
+            el('span', { class: 'font-mono text-navy', text: d.lot_code || '(sin código)' }),
+            el('span', { class: 'font-mono', text: fmtKg2(d.kg) }),
+            el('span', { class: 'text-[11px] text-ink-500', text: fmtDate(d.drawn_at) }),
+            d.cost_frozen
+              ? el('span', { class: 'text-[10px] text-crit', text: 'costo cerrado' })
+              : null,
+          ]);
+        }),
+      );
+      paintActions((btn) => {
+        const ids = [...drawBoxes.entries()].filter(([, b]) => b.checked).map(([id]) => id);
+        preview(btn, ids);
+      }, 'Revisar');
+    }
+
+    function paintPreview(res, drawIds) {
+      clear(panel);
+      const d = res.destination_pool_after || {};
+      panel.append(
+        el('p', { class: 'text-[12px] text-ink-700' }, [
+          `${r.reception_code} pasa de `,
+          el('strong', { text: res.reception.pool_key }),
+          ' a ',
+          el('strong', { class: 'text-navy', text: res.new_pool_key }),
+          '.',
+        ]),
+        res.draws.length === 0
+          ? el('p', { class: 'text-[12px] text-ink-500',
+              text: 'No tiene consumos: solo se mueve la recepción.' })
+          : el('div', { class: 'space-y-1' }, [
+              el('p', { class: 'text-[12px] text-ink-500',
+                text: `Se mueven ${res.draws.length} consumo(s) y se les recalcula el precio al `
+                    + 'promedio del pool correcto:' }),
+              ...res.draws.map((x) => el('div', {
+                class: 'flex items-baseline justify-between gap-2 text-[11px] font-mono py-1 border-t border-sand',
+              }, [
+                el('span', { class: 'text-navy', text: x.lot_code || '(sin código)' }),
+                el('span', { text: fmtKg2(x.kg) }),
+                el('span', { class: 'text-ink-500',
+                  text: `${cop(x.current_cost_per_kg)} → ${cop(x.new_cost_per_kg)}` }),
+              ])),
+            ]),
+        el('div', { class: 'border-t border-sand pt-1' }),
+        el('p', { class: 'text-[11px] text-ink-500',
+          text: `El pool "${res.new_pool_key}" queda con ${fmtKg2(d.kg_on_hand)} y `
+              + `${cop(d.avg_cost_per_kg)} /kg.` }),
+        d.went_negative
+          ? alertBox('warn', 'Ojo: el pool destino queda en negativo en algún momento. '
+                           + 'Puede faltar cargar una recepción.')
+          : null,
+        (res.frozen_lots || []).length > 0
+          ? alertBox('warn',
+              `${res.frozen_lots.join(', ')} ya tiene(n) el costo cerrado: el snapshot es inmutable, `
+              + 'así que no toma el precio nuevo. Para recostearlo hay que deshacer la salida en seco.')
+          : null,
+      );
+      paintActions(async (btn) => {
+        try {
+          const done = await withBusy(btn, 'Aplicando…', () => api.receptionPoolChange({
+            id: r.id, new_pool_key: res.new_pool_key, confirm: true,
+            ...(drawIds ? { draw_ids: drawIds } : {}),
+          }));
+          close({
+            message: `${r.reception_code} pasó a "${done.reception.pool_key}"`
+                   + (done.moved_kg > 0 ? ` · ${fmtKg2(done.moved_kg)} de consumos movidos` : ''),
+            warning: done.warning || null,
+          });
+        } catch (e) {
+          toast(e.message || 'No se pudo aplicar el cambio', 'error', 10000);
+        }
+      }, 'Aplicar cambio');
+    }
+
+    paintActions((btn) => preview(btn, null), 'Revisar');
+
+    return el('div', { class: 'space-y-3' }, [
+      el('p', { class: 'text-[12px] text-ink-500',
+        text: `${r.reception_code} · ${fmtDate(r.received_date)} · pool actual "${r.pool_key}"` }),
+      el('p', { class: 'text-[11px] text-ink-500',
+        text: 'Mover el pool se lleva los consumos que salieron de esta entrega y les recalcula el '
+            + 'precio. Primero vas a ver qué cambia.' }),
+      el('div', {}, [labelled('Pool correcto', poolSelect), poolNewInput]),
+      panel,
+      actions,
+    ]);
+  }, { title: 'Corregir pool', wide: true });
 }
