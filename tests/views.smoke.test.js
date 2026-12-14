@@ -685,3 +685,13 @@ test('_lot-form · con pocos pedidos no aparece el buscador', async () => {
   CANNED['/api/demand-orders-list'] = saved;
   d.remove();
 });
+
+test('finca-recepciones · las entregas en pool ofrecen corregirlo', async () => {
+  const mod = await import(viewUrl('finca-recepciones.js'));
+  const node = await mod.fincaRecepcionesView({ session: SESSIONS.finca });
+  const text = node.textContent || '';
+  // Tres acciones por fila, cada una con su trabajo.
+  assert.match(text, /Editar/);
+  assert.match(text, /Correo/);
+  assert.match(text, /Pool/, 'falta el botón de corregir pool');
+});
