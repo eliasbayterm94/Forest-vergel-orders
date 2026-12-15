@@ -1,0 +1,192 @@
+'use strict';
+
+// Valor del inventario, por etapa.
+//
+// Cuatro cajas encadenadas, que juntas dicen cuánta plata hay metida en
+// café y dónde está parada:
+//
+//   sin_procesar  lo recibido que no ha entrado a un bache (el patio)
+//   en_proceso    baches que todavía no salen en seco
+//   terminado     baches con el costo cerrado, sin despachar
+//   despachado    baches con el costo cerrado, ya entregados
+//
+// Lo delicado es "en proceso". El costo de un bache se CONGELA en la
+// salida en seco, no antes. De lo que se conoce antes:
+//
+//   · el precio de compra SÍ, porque se congela al consumir la materia
+//   · T1 y T2 NO: son tarifas que se resuelven al salir en seco
+//
+// Medido con la tarifa real (T1 630, T2 6.000): de un bache comprado se
+// conoce el 85,8 % del costo antes de salir en seco; de uno mixto el
+// 34,4 %; y de uno PROPIO el 0 %, porque el propio no lleva precio de
+// compra. Por eso las dos cifras van separadas: presentar una
+// estimación como un hecho sería peor que no mostrarla, y mostrar solo
+// lo congelado dejaría la cereza propia en CERO, que es exactamente lo
+// que no puede pasar.
+//
+// Sin doble conteo: un bache cuenta en "en proceso" solo mientras NO
+// tenga costo cerrado; en cuanto lo tiene, cuenta por su snapshot. Y lo
+// que un bache consumió ya salió del patio, porque el disponible del
+// patio descuenta los consumos.
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/** true cuando el valor crudo es un número usable (Number(null) es 0). */
+function hasNum(v) {
+  return v != null && v !== '' && Number.isFinite(Number(v));
+}
+
+function emptyBucket() {
+  return { kg: 0, frozen_cop: 0, estimated_cop: 0, total_cop: 0, count: 0, items: [] };
+}
+
+function addTo(bucket, item) {
+  bucket.kg = round2(bucket.kg + (Number(item.kg) || 0));
+  bucket.frozen_cop = round2(bucket.frozen_cop + (Number(item.frozen_cop) || 0));
+  bucket.estimated_cop = round2(bucket.estimated_cop + (Number(item.estimated_cop) || 0));
+  bucket.total_cop = round2(bucket.total_cop + (Number(item.total_cop) || 0));
+  bucket.count += 1;
+  bucket.items.push(item);
+  return bucket;
+}
+
+/**
+ * @param {object[]} yardIdentified  filas identificadas del patio (con kg_available y cost_per_kg)
+ * @param {object[]} yardOwn         filas propias del patio
+ * @param {object[]} yardPools       pools con kg_available y cost_per_kg
+ * @param {object[]} inProcess       { code, status, kg, frozen_cop, estimated_cop, uncostable }
+ * @param {object[]} closed          { code, kg, total_cop, shipped, shipment_code }
+ * @param {object[]} unclosed        baches terminados SIN costo cerrado
+ */
+function computeInventoryValue({
+  yardIdentified = [], yardOwn = [], yardPools = [],
+  inProcess = [], closed = [], unclosed = [],
+} = {}) {
+  // ── Sin procesar: el patio ─────────────────────────────────────────
+  // Su valor se conoce entero: el precio está congelado en la recepción
+  // y el promedio del pool es un hecho. La cereza PROPIA en patio es la
+  // excepción — no lleva precio, la paga T2 al salir en seco —, así que
+  // va aparte y no se le inventa un valor.
+  const sinProcesar = emptyBucket();
+  for (const r of yardIdentified) {
+    const kg = Number(r.kg_available) || 0;
+    if (kg <= 0) continue;
+    const perKg = hasNum(r.cost_per_kg) ? Number(r.cost_per_kg) : 0;
+    addTo(sinProcesar, {
+      kind: 'reception', code: r.reception_code, kg: round2(kg),
+      cost_per_kg: perKg, frozen_cop: round2(kg * perKg), estimated_cop: 0,
+      total_cop: round2(kg * perKg),
+    });
+  }
+  for (const p of yardPools) {
+    const kg = Number(p.kg_available) || 0;
+    if (kg <= 0) continue;
+    const perKg = hasNum(p.cost_per_kg) ? Number(p.cost_per_kg) : 0;
+    addTo(sinProcesar, {
+      kind: 'pool', code: p.pool_key, kg: round2(kg),
+      cost_per_kg: perKg, frozen_cop: round2(kg * perKg), estimated_cop: 0,
+      total_cop: round2(kg * perKg),
+    });
+  }
+
+  // Café propio en patio: sin precio por diseño. Se reporta en kg para
+  // que no desaparezca, pero no suma pesos — no hay pesos que sumar
+  // hasta que T2 se aplique en la salida en seco.
+  const ownInYard = {
+    kg: round2(yardOwn.reduce((t, r) => t + Math.max(0, Number(r.kg_available) || 0), 0)),
+    count: yardOwn.filter((r) => (Number(r.kg_available) || 0) > 0).length,
+  };
+
+  // ── En proceso ─────────────────────────────────────────────────────
+  const enProceso = emptyBucket();
+  const uncostable = [];
+  for (const l of inProcess) {
+    if (l.uncostable) { uncostable.push(l); continue; }
+    addTo(enProceso, {
+      kind: 'lot', code: l.code, status: l.status, kg: round2(Number(l.kg) || 0),
+      frozen_cop: round2(Number(l.frozen_cop) || 0),
+      estimated_cop: round2(Number(l.estimated_cop) || 0),
+      total_cop: round2((Number(l.frozen_cop) || 0) + (Number(l.estimated_cop) || 0)),
+    });
+  }
+
+  // ── Terminado y despachado ─────────────────────────────────────────
+  // Con el costo cerrado: todo congelado, nada estimado.
+  const terminado = emptyBucket();
+  const despachado = emptyBucket();
+  for (const l of closed) {
+    const item = {
+      kind: 'lot', code: l.code, kg: round2(Number(l.kg) || 0),
+      frozen_cop: round2(Number(l.total_cop) || 0), estimated_cop: 0,
+      total_cop: round2(Number(l.total_cop) || 0),
+      shipment_code: l.shipment_code || null,
+    };
+    addTo(l.shipped ? despachado : terminado, item);
+  }
+
+  // El inventario es lo que todavía está en la casa. Lo despachado ya
+  // salió: es costo de ventas, no inventario, y sumarlo daría una cifra
+  // que no es ni una cosa ni la otra.
+  const inventory_cop = round2(
+    sinProcesar.total_cop + enProceso.total_cop + terminado.total_cop,
+  );
+  const inventory_frozen_cop = round2(
+    sinProcesar.frozen_cop + enProceso.frozen_cop + terminado.frozen_cop,
+  );
+  const inventory_estimated_cop = round2(
+    sinProcesar.estimated_cop + enProceso.estimated_cop + terminado.estimated_cop,
+  );
+
+  const alerts = [];
+  if (ownInYard.kg > 0) {
+    alerts.push({
+      kind: 'own_in_yard',
+      message: `${ownInYard.kg} kg de café propio sin procesar no suman pesos: el propio no lleva `
+             + 'precio de compra, lo cobra la tarifa T2 al salir en seco.',
+    });
+  }
+  if (uncostable.length > 0) {
+    alerts.push({
+      kind: 'uncostable_in_process',
+      message: `${uncostable.length} bache(s) en proceso no se pueden valorar porque no tienen `
+             + `registrado de dónde salió la materia: ${uncostable.map((l) => l.code).join(', ')}.`,
+    });
+  }
+  if (unclosed.length > 0) {
+    alerts.push({
+      kind: 'finished_uncosted',
+      message: `${unclosed.length} bache(s) terminados no tienen el costo cerrado, así que no suman: `
+             + `${unclosed.map((l) => l.code).join(', ')}. Suele faltar la tarifa o la materia.`,
+    });
+  }
+  if (enProceso.estimated_cop > 0) {
+    const pct = enProceso.total_cop > 0
+      ? round2((enProceso.estimated_cop / enProceso.total_cop) * 100) : 0;
+    alerts.push({
+      kind: 'estimated_share',
+      message: `El ${pct}% del valor en proceso es ESTIMADO a la tarifa vigente (T1 y T2 se `
+             + 'resuelven al salir en seco). Puede cambiar si se crea una versión nueva antes.',
+    });
+  }
+
+  return {
+    sin_procesar: sinProcesar,
+    en_proceso: enProceso,
+    terminado,
+    despachado,
+    own_in_yard: ownInYard,
+    uncostable_in_process: uncostable,
+    finished_uncosted: unclosed,
+    totals: {
+      inventory_cop,
+      inventory_frozen_cop,
+      inventory_estimated_cop,
+      // Lo despachado aparte: es costo de ventas, no inventario.
+      cost_of_sales_cop: despachado.total_cop,
+      inventory_kg: round2(sinProcesar.kg + enProceso.kg + terminado.kg),
+    },
+    alerts,
+  };
+}
+
+module.exports = { computeInventoryValue };

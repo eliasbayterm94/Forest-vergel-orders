@@ -40,6 +40,8 @@ export async function forestCosteoView() {
   let ytd = (closuresRes && closuresRes.ytd) || null;
   let monthData = null;
   const divergent = (divRes && divRes.divergent_lots) || [];
+  let lotCounts = (reportRes && reportRes.counts) || null;
+  let stageFilter = '';   // '' = todas
 
   const root = el('div', {});
 
@@ -71,7 +73,17 @@ export async function forestCosteoView() {
       monthSection(),
       ytdSection(ytd, closures),
       divergenceSection(divergent),
-      lotsSection(lots),
+      lotsSection(lots, lotCounts, stageFilter, async (next) => {
+        stageFilter = next;
+        try {
+          const r = await api.lotCostsReport(next ? { stage: next } : {});
+          lots = (r && r.lots) || [];
+          // Los conteos vienen del total, no del filtro: si se
+          // sobreescribieran, el selector mostraría ceros al filtrar.
+          if (r && r.counts) lotCounts = r.counts;
+        } catch (e) { toast(e.message, 'error'); }
+        redraw();
+      }),
     );
   }
 
@@ -293,12 +305,43 @@ function closuresTable(closures) {
 }
 
 // ── Costo por lote ─────────────────────────────────────────────
-function lotsSection(lots) {
+const STAGE_LABEL = {
+  en_proceso: 'En proceso',
+  terminado:  'Terminado',
+  despachado: 'Despachado',
+};
+
+function stagePicker(counts, current, onChange) {
+  const c = counts || {};
+  const total = (c.en_proceso || 0) + (c.terminado || 0) + (c.despachado || 0);
+  const sel = el('select', { class: 'ctrm-select w-auto' }, [
+    el('option', { value: '', selected: current === '' }, [`Todas (${total})`]),
+    ...Object.keys(STAGE_LABEL).map((k) => el('option', {
+      value: k, selected: current === k,
+    }, [`${STAGE_LABEL[k]} (${c[k] || 0})`])),
+  ]);
+  sel.addEventListener('change', () => onChange(sel.value));
+  return el('div', { class: 'flex items-center gap-2' }, [
+    el('span', { class: 'text-[11px] text-ink-500', text: 'Etapa' }),
+    sel,
+  ]);
+}
+
+function lotsSection(lots, counts, stageFilter, onStageChange) {
+  const header = el('div', { class: 'flex flex-wrap items-center justify-between gap-2 mb-2' }, [
+    el('p', { class: 'eyebrow text-[10px]', text: 'Costo por lote · congelado al salir en seco' }),
+    stagePicker(counts, stageFilter, onStageChange),
+  ]);
+
   if (!lots || lots.length === 0) {
-    return el('section', { class: 'ctrm-card ctrm-card-pad mt-4 text-center' }, [
-      el('p', { class: 'eyebrow text-[10px] mb-1', text: 'Costo por lote' }),
-      el('p', { class: 'text-[12px] text-ink-300 italic',
-        text: 'Ningún lote costeado todavía. Se costean solos al salir en seco.' }),
+    return el('div', { class: 'mt-4' }, [
+      header,
+      el('section', { class: 'ctrm-card ctrm-card-pad text-center' }, [
+        el('p', { class: 'text-[12px] text-ink-300 italic',
+          text: stageFilter
+            ? `Ningún lote en "${STAGE_LABEL[stageFilter]}".`
+            : 'Ningún lote costeado todavía. Se costean solos al salir en seco.' }),
+      ]),
     ]);
   }
 
@@ -313,6 +356,7 @@ function lotsSection(lots) {
   const t = sortableTable({
     headers: [
       { label: 'Bache', sortGetter: (l) => l.code || '' },
+      { label: 'Etapa', sortGetter: (l) => l.stage || '' },
       { label: 'Salió', sortGetter: (l) => l.snapshot_date || '' },
       { label: 'Proceso', sortGetter: (l) => l.process_type || '' },
       { label: 'Origen', sortGetter: (l) => l.origin },
@@ -326,7 +370,7 @@ function lotsSection(lots) {
     defaultSort: { index: 1, dir: 'desc' },
     totals: [
       { label: 'Total', value: () => 'Total', cls: 'font-semibold text-ink-700' },
-      null, null, null,
+      null, null, null, null,
       { value: (a) => fmtKg(a.reduce((s, l) => s + l.kg_input_net_total, 0)), cls: 'text-right font-mono' },
       { value: (a) => fmtKg(a.reduce((s, l) => s + l.kg_dried_output, 0)), cls: 'text-right font-mono' },
       null,
@@ -339,6 +383,23 @@ function lotsSection(lots) {
     ],
     renderRow: (l) => el('tr', { class: `border-t border-sand ${l.voided_at ? 'opacity-50' : ''}` }, [
       cell('Bache', 'px-2 py-2 font-mono text-[12px] text-navy', l.code || '—'),
+      // Dónde está AHORA, con el despacho y el cliente cuando ya salió:
+      // sin esto no se distingue un bache en bodega de uno entregado.
+      cell('Etapa', 'px-2 py-2', el('div', {}, [
+        el('span', {
+          class: `ctrm-pill text-[10px] ${l.stage === 'despachado' ? 'ok' : l.stage === 'en_proceso' ? 'muted' : ''}`,
+          text: STAGE_LABEL[l.stage] || l.stage || '—',
+        }),
+        l.shipment_code
+          ? el('div', { class: 'text-[10px] text-ink-500 font-mono mt-0.5',
+              text: `${l.shipment_code}${l.shipment_date ? ` · ${fmtDate(l.shipment_date)}` : ''}`
+                  + (l.shipment_status === 'draft' ? ' (borrador)' : '') })
+          : null,
+        (l.orders || []).length > 0
+          ? el('div', { class: 'text-[10px] text-ink-500 truncate',
+              text: l.orders.map((o) => o.order_code + (o.client_name ? ` · ${o.client_name}` : '')).join(', ') })
+          : null,
+      ])),
       cell('Salió', 'px-2 py-2 font-mono text-[12px]', l.snapshot_date ? fmtDate(l.snapshot_date) : '—'),
       cell('Proceso', 'px-2 py-2 text-[12px]', l.process_type || '—'),
       cell('Origen', 'px-2 py-2', el('span', {
@@ -354,10 +415,7 @@ function lotsSection(lots) {
     ]),
   });
 
-  return el('div', { class: 'mt-4' }, [
-    el('p', { class: 'eyebrow text-[10px] mb-2', text: 'Costo por lote · congelado al salir en seco' }),
-    t.el,
-  ]);
+  return el('div', { class: 'mt-4' }, [header, t.el]);
 }
 
 function metric(label, value, extraCls = '') {

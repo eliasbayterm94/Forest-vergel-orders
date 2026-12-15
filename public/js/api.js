@@ -184,5 +184,6 @@ export const api = {
   monthlyClosureCompute: (query)   => request('GET',  '/api/monthly-closure-compute', { query }),
   monthlyClosureSave:    (payload) => request('POST', '/api/monthly-closure-save',    { body: payload }),
   monthlyClosuresList:   (query)   => request('GET',  '/api/monthly-closures-list',   { query }),
+  inventoryValue:        (query)   => request('GET',  '/api/inventory-value',         { query }),
   lotCostsReport:        (query)   => request('GET',  '/api/lot-costs-report',        { query }),
 };

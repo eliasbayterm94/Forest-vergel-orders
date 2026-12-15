@@ -31,6 +31,7 @@ minimal email noise.
 | `/finca/recepciones` | finca, admin  | Materia prima que entra: proveedor, pesaje, precio, flotes, calidad |
 | `/finca/por-procesar` | finca, admin | Cereza por procesar: disponible, balance de masas, envío a producción |
 | `/admin/config` → Proveedores | admin | Quién entrega, y la franquicia de flotes pactada con cada uno |
+| `/admin/inventario` | admin | Valor del inventario por etapa: sin procesar, en proceso, terminado, despachado |
 | `/finca/lots`        | finca, admin  | Lotes y asignaciones |
 
 ## Project layout
@@ -341,6 +342,27 @@ is refused once the batch has a frozen cost, because that snapshot was computed 
 
 Because both entry paths coexist on purpose, nothing forces a batch's typed kg to equal the sum of
 its sources. `/forest/costeo` reports the ones that disagree.
+
+**Inventory value** (`/admin/inventario`, admin only) chains four buckets: unprocessed (the yard) →
+in process → finished → shipped. The first three are inventory; shipped has left the house and is
+cost of sales, so it is reported apart and never added in.
+
+What is delicate is the in-process bucket, because a lot's cost is frozen at dry exit and not
+before. The purchase price IS known — it freezes when the material is drawn — but T1 and T2 are
+resolved at dry exit. Measured at the real tariff: of a purchased lot 85.8% of the cost is known
+before dry exit, of a mixed one 34.4%, and of an OWN one 0%, since own cherry carries no purchase
+price at all. So the two figures travel in separate columns. Merging them would present an estimate
+as a fact; showing only the frozen part would leave own cherry at ZERO, which reads as free.
+
+The estimate is produced by the same `computeLotCost` that costs a lot at dry exit, passed zero
+dried kg — a second formula is how two screens stop agreeing. Nothing is double counted: a lot
+counts as in-process only while it has no live snapshot, and what a lot drew has already left the
+yard, since the yard's available subtracts draws. A draft shipment reserves inventory but has not
+shipped, so it stays in "finished". Lots that cannot be valued — in process with no material
+recorded, or finished with no tariff — are named rather than counted at zero.
+
+`/forest/costeo` carries the same stages per lot, with the shipment and order each one left on, and
+filters by them.
 
 **Before the first lot can be costed**, a tariff version must exist in `/admin/config`. Until then
 batches close normally and the response says `no_tariff`.
