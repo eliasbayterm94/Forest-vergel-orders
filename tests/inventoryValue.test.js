@@ -1,0 +1,132 @@
+'use strict';
+
+// Valor del inventario por etapa.
+//
+// Lo que estas pruebas protegen:
+//  · que lo congelado y lo estimado NO se mezclen — el costo de un
+//    bache se congela al salir en seco, no antes
+//  · que nada se cuente dos veces entre etapas
+//  · que la cereza PROPIA no aparezca valorada en cero: no lleva precio
+//    de compra, y un cero se lee como "gratis"
+//  · que lo despachado NO sume al inventario: ya salió de la casa
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { computeInventoryValue } = require('../netlify/functions/_lib/inventoryValue');
+
+test('inventario: las cuatro cajas suman lo suyo', () => {
+  const v = computeInventoryValue({
+    yardIdentified: [{ reception_code: 'REC-0001', kg_available: 500, cost_per_kg: 4000 }],
+    yardPools: [{ pool_key: 'regional', kg_available: 1000, cost_per_kg: 3400 }],
+    inProcess: [{ code: '26-100', status: 'Drying', kg: 1000, frozen_cop: 3800000, estimated_cop: 630000 }],
+    closed: [
+      { code: '26-200', kg: 200, total_cop: 4430000, shipped: false },
+      { code: '26-300', kg: 180, total_cop: 3900000, shipped: true, shipment_code: 'DSP-0012' },
+    ],
+  });
+
+  assert.equal(v.sin_procesar.total_cop, 500 * 4000 + 1000 * 3400);  // 5.400.000
+  assert.equal(v.en_proceso.frozen_cop, 3800000);
+  assert.equal(v.en_proceso.estimated_cop, 630000);
+  assert.equal(v.en_proceso.total_cop, 4430000);
+  assert.equal(v.terminado.total_cop, 4430000);
+  assert.equal(v.despachado.total_cop, 3900000);
+
+  // El inventario es lo que sigue en la casa: lo despachado NO suma.
+  assert.equal(v.totals.inventory_cop, 5400000 + 4430000 + 4430000);
+  assert.equal(v.totals.cost_of_sales_cop, 3900000);
+});
+
+test('inventario: lo congelado y lo estimado se reportan aparte', () => {
+  const v = computeInventoryValue({
+    inProcess: [{ code: '26-100', kg: 1000, frozen_cop: 3800000, estimated_cop: 630000 }],
+  });
+  assert.equal(v.totals.inventory_frozen_cop, 3800000);
+  assert.equal(v.totals.inventory_estimated_cop, 630000);
+  // Y se avisa qué parte es estimación, no un hecho.
+  const al = v.alerts.find((a) => a.kind === 'estimated_share');
+  assert.ok(al);
+  assert.match(al.message, /14\.22% del valor en proceso es ESTIMADO/);
+});
+
+test('inventario: un bache PROPIO en proceso es casi todo estimación', () => {
+  // El propio no lleva precio de compra: antes de salir en seco se
+  // conoce el 0% de su costo.
+  const v = computeInventoryValue({
+    inProcess: [{ code: '26-150', kg: 1000, frozen_cop: 0, estimated_cop: 6630000 }],
+  });
+  assert.equal(v.en_proceso.frozen_cop, 0);
+  assert.equal(v.en_proceso.total_cop, 6630000);
+  const al = v.alerts.find((a) => a.kind === 'estimated_share');
+  assert.match(al.message, /100% del valor en proceso es ESTIMADO/);
+});
+
+test('inventario: la cereza propia en patio NO se valora en cero', () => {
+  // Se reporta en kg para que no desaparezca, pero no suma pesos: no
+  // hay pesos que sumar hasta que T2 se aplique.
+  const v = computeInventoryValue({
+    yardOwn: [{ reception_code: 'REC-0009', kg_available: 300, cost_per_kg: null }],
+  });
+  assert.equal(v.own_in_yard.kg, 300);
+  assert.equal(v.sin_procesar.total_cop, 0);
+  assert.equal(v.sin_procesar.count, 0, 'no entra como una fila valorada en cero');
+  const al = v.alerts.find((a) => a.kind === 'own_in_yard');
+  assert.ok(al);
+  assert.match(al.message, /no suman pesos/);
+});
+
+test('inventario: un bache en proceso sin materia registrada se nombra, no se valora', () => {
+  const v = computeInventoryValue({
+    inProcess: [
+      { code: '26-100', kg: 1000, frozen_cop: 3800000, estimated_cop: 630000 },
+      { code: '26-999', kg: 500, uncostable: true },
+    ],
+  });
+  assert.equal(v.en_proceso.count, 1, 'el que no se puede valorar no entra');
+  assert.equal(v.uncostable_in_process.length, 1);
+  const al = v.alerts.find((a) => a.kind === 'uncostable_in_process');
+  assert.match(al.message, /26-999/);
+});
+
+test('inventario: un terminado SIN costo cerrado se nombra y no suma', () => {
+  const v = computeInventoryValue({
+    closed: [{ code: '26-200', kg: 200, total_cop: 4430000, shipped: false }],
+    unclosed: [{ code: '26-250', kg: 190 }],
+  });
+  assert.equal(v.terminado.total_cop, 4430000, 'solo suma el que tiene costo cerrado');
+  const al = v.alerts.find((a) => a.kind === 'finished_uncosted');
+  assert.match(al.message, /26-250/);
+  assert.match(al.message, /no suman/);
+});
+
+test('inventario: lo cerrado no tiene estimación, es todo congelado', () => {
+  const v = computeInventoryValue({
+    closed: [{ code: '26-200', kg: 200, total_cop: 4430000, shipped: false }],
+  });
+  assert.equal(v.terminado.frozen_cop, 4430000);
+  assert.equal(v.terminado.estimated_cop, 0);
+});
+
+test('inventario: un saldo en cero o negativo no entra al patio', () => {
+  const v = computeInventoryValue({
+    yardIdentified: [
+      { reception_code: 'REC-A', kg_available: 0, cost_per_kg: 4000 },
+      { reception_code: 'REC-B', kg_available: -100, cost_per_kg: 4000 },
+      { reception_code: 'REC-C', kg_available: 50, cost_per_kg: 4000 },
+    ],
+  });
+  assert.equal(v.sin_procesar.count, 1);
+  assert.equal(v.sin_procesar.total_cop, 200000);
+});
+
+test('inventario: vacío da ceros, no undefined', () => {
+  const v = computeInventoryValue({});
+  assert.equal(v.totals.inventory_cop, 0);
+  assert.equal(v.totals.cost_of_sales_cop, 0);
+  assert.equal(v.totals.inventory_kg, 0);
+  assert.deepEqual(v.alerts, []);
+  for (const k of ['sin_procesar', 'en_proceso', 'terminado', 'despachado']) {
+    assert.equal(v[k].total_cop, 0, k);
+    assert.deepEqual(v[k].items, [], k);
+  }
+});

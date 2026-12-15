@@ -61,6 +61,7 @@ const FINCA_NAV = [
 
 const ADMIN_NAV = [
   { path: '/admin/dashboard', label: 'Dashboard',     icon: 'chart' },
+  { path: '/admin/inventario', label: 'Inventario',   icon: 'chart' },
   { path: '/admin/config',    label: 'Configuración', icon: 'book' },
 ];
 

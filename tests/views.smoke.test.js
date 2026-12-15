@@ -100,6 +100,31 @@ const CANNED = {
     { id: 's3', name: 'Viejo', kind: 'third_party', region: null, active: false },
   ] },
   '/api/infusions-list': { infusions: [{ id: 'i1', name: 'Mango' }] },
+  '/api/inventory-value': {
+    table_missing: false,
+    tariff: { effective_from: '2026-01-01', t1_per_kg_net: 630, t2_per_kg_own_net: 6000 },
+    sin_procesar: { kg: 400, frozen_cop: 1600000, estimated_cop: 0, total_cop: 1600000, count: 1,
+      items: [{ kind: 'reception', code: 'REC-0001', kg: 400, total_cop: 1600000, estimated_cop: 0 }] },
+    en_proceso: { kg: 600, frozen_cop: 2400000, estimated_cop: 378000, total_cop: 2778000, count: 1,
+      items: [{ kind: 'lot', code: '26-100', status: 'Drying', kg: 600, total_cop: 2778000,
+                estimated_cop: 378000 }] },
+    terminado: { kg: 200, frozen_cop: 4430000, estimated_cop: 0, total_cop: 4430000, count: 1,
+      items: [{ kind: 'lot', code: '26-200', kg: 200, total_cop: 4430000, estimated_cop: 0 }] },
+    despachado: { kg: 180, frozen_cop: 3900000, estimated_cop: 0, total_cop: 3900000, count: 1,
+      items: [{ kind: 'lot', code: '26-300', kg: 180, total_cop: 3900000, estimated_cop: 0,
+                shipment_code: 'DSP-0012' }] },
+    own_in_yard: { kg: 300, count: 1 },
+    uncostable_in_process: [],
+    finished_uncosted: [],
+    totals: { inventory_cop: 8808000, inventory_frozen_cop: 8430000,
+              inventory_estimated_cop: 378000, cost_of_sales_cop: 3900000, inventory_kg: 1200 },
+    alerts: [
+      { kind: 'own_in_yard', message: '300 kg de café propio sin procesar no suman pesos: el propio '
+        + 'no lleva precio de compra, lo cobra la tarifa T2 al salir en seco.' },
+      { kind: 'estimated_share', message: 'El 13.61% del valor en proceso es ESTIMADO a la tarifa '
+        + 'vigente (T1 y T2 se resuelven al salir en seco).' },
+    ],
+  },
   '/api/lot-input-sources-list': { divergent_lots: [
     { id: 'l-menos', bache_code: '26-301', status: 'Drying', start_date: '2026-12-02',
       processing_stage: 'cereza', kg_lot: 2000, kg_sources: 1200, diff_kg: -800, diff_pct: -40 },
@@ -238,6 +263,7 @@ const VIEW_CASES = [
   { file: 'finca-planeacion.js',   fn: 'fincaPlaneacionView',  session: SESSIONS.finca },
   { file: 'admin-dashboard.js',    fn: 'adminDashboardView',   session: SESSIONS.admin },
   { file: 'admin-config.js',       fn: 'adminConfigView',      session: SESSIONS.admin },
+  { file: 'admin-inventario.js',   fn: 'adminInventarioView',  session: SESSIONS.admin },
 ];
 
 for (const { file, fn, session } of VIEW_CASES) {
@@ -694,4 +720,29 @@ test('finca-recepciones · las entregas en pool ofrecen corregirlo', async () =>
   assert.match(text, /Editar/);
   assert.match(text, /Correo/);
   assert.match(text, /Pool/, 'falta el botón de corregir pool');
+});
+
+test('admin-inventario · las cuatro etapas, con lo estimado aparte', async () => {
+  const mod = await import(viewUrl('admin-inventario.js'));
+  const node = await mod.adminInventarioView({ session: SESSIONS.admin });
+  const text = node.textContent || '';
+
+  for (const label of ['Sin procesar', 'En proceso', 'Terminado sin despachar', 'INVENTARIO']) {
+    assert.ok(text.includes(label), `falta la etapa "${label}"`);
+  }
+
+  // Lo congelado y lo estimado NO se mezclan: el costo de un bache se
+  // congela al salir en seco, y antes T1 y T2 son estimación.
+  assert.match(text, /congelado \$ 2\.400\.000 · estimado \$ 378\.000/);
+  assert.match(text, /\$ 8\.808\.000/, 'el total del inventario');
+
+  // Lo despachado va aparte y se dice que no suma.
+  assert.match(text, /costo de ventas/);
+  assert.match(text, /\$ 3\.900\.000/);
+  assert.match(text, /no suma al inventario/);
+
+  // Y las advertencias que impiden leer mal la cifra.
+  assert.match(text, /no suman pesos/, 'la cereza propia en patio');
+  assert.match(text, /ESTIMADO a la tarifa vigente/);
+  assert.match(text, /tarifa vigente desde 2026-01-01/);
 });
