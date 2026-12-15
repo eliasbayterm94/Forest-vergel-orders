@@ -48,6 +48,45 @@ function createFakeSupabase(tables = {}) {
     return key.split('.').reduce((acc, k) => (acc == null ? acc : acc[k]), row);
   }
 
+  // Columnas GENERATED de Postgres. El fake no las calculaba, así que
+  // una fila recién insertada salía sin ellas y el código que las lee
+  // veía null — por ejemplo snapshotBlend, que concluía que los
+  // componentes no estaban costeados. Es una limitación del harness, no
+  // del producto: en Postgres la base las calcula sola.
+  const r2 = (n) => Math.round(Number(n) * 100) / 100;
+  const r4 = (n) => Math.round(Number(n) * 10000) / 10000;
+  const num = (v) => (v == null || v === '' ? 0 : Number(v));
+
+  function withGenerated(table, row) {
+    if (table === 'lot_cost_snapshots') {
+      const total = r2(num(row.purchase_cost_cop) + num(row.t2_cost_cop) + num(row.t1_cost_cop));
+      const dried = num(row.kg_dried_output);
+      return {
+        ...row,
+        total_cost_cop: total,
+        cost_per_kg_dried: dried > 0 ? r4(total / dried) : null,
+      };
+    }
+    if (table === 'monthly_cost_closures') {
+      const absorbed = r2(num(row.absorbed_t1_cop) + num(row.absorbed_t2_cop));
+      const mandate = row.actual_mandate_cop;
+      return {
+        ...row,
+        absorbed_total_cop: absorbed,
+        mandate_difference_cop: mandate == null ? null : r2(num(mandate) - absorbed),
+      };
+    }
+    if (table === 'cherry_receptions') {
+      const price = row.price_per_kg;
+      if (price == null || price === '') return row;
+      return {
+        ...row,
+        amount_paid_cop: r2(num(row.kg_gross) * num(price) * (1 - num(row.discount_pct))),
+      };
+    }
+    return row;
+  }
+
   class Builder {
     constructor(table) {
       this.table = table;
@@ -132,7 +171,9 @@ function createFakeSupabase(tables = {}) {
           insertFailures.delete(this.table);
           return { data: null, error: { message } };
         }
-        const inserted = this.payload.map((r) => ({ id: r.id || crypto.randomUUID(), ...r }));
+        const inserted = this.payload
+          .map((r) => ({ id: r.id || crypto.randomUUID(), ...r }))
+          .map((r) => withGenerated(this.table, r));
         db[this.table] = (db[this.table] || []).concat(inserted);
         if (!this._selectAfter) return { data: null, error: null };
         return { data: this._single ? inserted[0] : inserted, error: null };
