@@ -364,6 +364,28 @@ recorded, or finished with no tariff — are named rather than counted at zero.
 `/forest/costeo` carries the same stages per lot, with the shipment and order each one left on, and
 filters by them.
 
+**Why a finished lot can have no cost at all.** A lot's cost is frozen on the transition to Ready
+and nothing creates it afterwards. A lot that went dry before costing existed — or while there was
+still no tariff — has no snapshot, for good, and creating a tariff now does not fix it. That is why
+`/admin/inventario` can report nothing costed even when receptions and sends-to-process were used
+correctly.
+
+`/admin/inventario` → **Costear baches de atrás** fixes it. Material cost comes from a per-MONTH
+average the operator types, and each lot takes the one for the month it went dry; a single average
+for a whole year would flatten how the cherry price moved. T1 and T2 come from the tariff in force
+at the lot's OWN dry-exit date, not today's, so those lots stay comparable with new ones and the
+close of those months adds up — and a lot whose date no tariff covers is reported rather than costed
+at an invented rate. A month left blank is skipped, which is how a lot is excluded. Everything goes
+in as purchased (`source_kind = 'retroactive'`): these lots carry no own-vs-purchased split, and
+marking them own would charge T2 on top. Running it twice cannot duplicate — a costed lot stops
+being a candidate, and `uq_lot_cost_snapshots_one_live` backs that.
+
+`/forest/costeo` → **Mandato por mes** loads the real mandate for twelve months at once, so a year
+of history does not take twelve passes through the monthly close. The operator types the mandate;
+the absorbed side is always recomputed from the snapshots and never taken from the screen. A month
+left blank is skipped, not cleared: an empty field by accident cannot be how a saved mandate is
+lost.
+
 **Before the first lot can be costed**, a tariff version must exist in `/admin/config`. Until then
 batches close normally and the response says `no_tariff`.
 

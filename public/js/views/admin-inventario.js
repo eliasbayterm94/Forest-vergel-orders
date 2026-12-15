@@ -15,7 +15,10 @@
 import { el, clear } from '../ui/el.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
-import { fmtKg2 } from '../ui/format.js';
+import { fmtKg2, fmtDate } from '../ui/format.js';
+import { openModal } from '../ui/modal.js';
+import { toast } from '../ui/toast.js';
+import { withBusy } from '../ui/busy.js';
 
 const NF = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 const cop = (n) => (n == null ? '—' : `$ ${NF.format(Math.round(Number(n)))}`);
@@ -107,6 +110,7 @@ export async function adminInventarioView() {
               + 'Crea una versión en Configuración.' }),
 
     detailSection(data),
+    retroSection(),
   );
 
   return chrome(el('div', {}, [
@@ -160,4 +164,184 @@ function detailFor(label, items) {
       ]),
     ])),
   ]);
+}
+
+/**
+ * Costear hacia atrás los baches que salieron en seco sin costearse.
+ *
+ * Hace falta porque el costo se congela en la transición a Listo y nada
+ * lo crea después: un bache que salió antes de que existiera el costeo
+ * se queda sin snapshot para siempre, y crear la tarifa ahora no lo
+ * arregla. Por eso el módulo puede decir "nada tiene costeo" aunque la
+ * recepción y el envío a procesar se hayan usado bien.
+ */
+function retroSection() {
+  const btn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
+    ['Costear baches de atrás']);
+  btn.addEventListener('click', () => retroModal());
+  return el('section', { class: 'ctrm-card ctrm-card-pad mt-3 space-y-2' }, [
+    el('p', { class: 'eyebrow text-[10px]', text: 'Baches sin costear' }),
+    el('p', { class: 'text-[12px] text-ink-500',
+      text: 'El costo de un bache se congela cuando sale en seco, y nada lo crea después. '
+          + 'Los baches que salieron antes de que existiera el costeo — o cuando todavía no había '
+          + 'tarifa — se quedan sin costo, y crear la tarifa ahora no los arregla.' }),
+    btn,
+  ]);
+}
+
+function retroModal() {
+  return openModal(({ close }) => {
+    const panel = el('div', { class: 'space-y-2' });
+    const actions = el('div', { class: 'flex justify-end gap-2 pt-1' });
+    // Los campos de costo por kg, por mes. Viven fuera del repintado
+    // para no perder lo digitado al pedir el preview.
+    const rateInputs = new Map();
+
+    function paintActions(label, onNext) {
+      clear(actions);
+      const next = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' }, [label]);
+      next.addEventListener('click', () => onNext(next));
+      actions.append(
+        el('button', { class: 'ctrm-btn', type: 'button', onClick: () => close(null) }, ['Cerrar']),
+        next,
+      );
+    }
+
+    function ratesPayload() {
+      const out = [];
+      for (const [ym, inp] of rateInputs) {
+        const [y, m] = ym.split('-').map(Number);
+        out.push({ year: y, month: m, cop_per_kg: inp.value === '' ? '' : Number(inp.value) });
+      }
+      return out;
+    }
+
+    function paintMonths(res) {
+      clear(panel);
+      rateInputs.clear();
+
+      if ((res.months || []).length === 0) {
+        panel.append(el('p', { class: 'text-[12px] text-ok',
+          text: 'No hay baches sin costear que salieran en seco. Todo lo que terminó está costeado.' }));
+        if ((res.unusable || []).length > 0) {
+          panel.append(unusableNote(res.unusable));
+        }
+        clear(actions);
+        actions.append(el('button', { class: 'ctrm-btn', type: 'button',
+          onClick: () => close(null) }, ['Cerrar']));
+        return;
+      }
+
+      panel.append(
+        el('p', { class: 'text-[12px] text-ink-500',
+          text: 'Escribe el costo por kg de la materia de cada mes. Cada bache toma el del mes en '
+              + 'que salió en seco. Un mes que dejes en blanco se salta.' }),
+        el('div', { class: 'grid grid-cols-[6rem_1fr_1fr_8rem] gap-2 text-[10px] uppercase tracking-eyebrow text-ink-500' }, [
+          el('span', { text: 'Mes' }),
+          el('span', { class: 'text-right', text: 'Baches' }),
+          el('span', { class: 'text-right', text: 'kg entrada' }),
+          el('span', { text: 'COP / kg' }),
+        ]),
+        ...res.months.map((m) => {
+          const inp = el('input', {
+            type: 'number', min: '0', step: '1', class: 'ctrm-input mono text-[12px]',
+            placeholder: '—',
+          });
+          rateInputs.set(m.ym, inp);
+          return el('div', { class: 'grid grid-cols-[6rem_1fr_1fr_8rem] gap-2 items-center py-1 border-t border-sand' }, [
+            el('span', { class: 'font-mono text-[12px] text-navy', text: m.ym }),
+            el('span', { class: 'font-mono text-[12px] text-right', text: String(m.lots) }),
+            el('span', { class: 'font-mono text-[12px] text-right', text: fmtKg2(m.kg_input) }),
+            inp,
+          ]);
+        }),
+      );
+      if ((res.unusable || []).length > 0) panel.append(unusableNote(res.unusable));
+
+      paintActions('Revisar', async (btn) => {
+        try {
+          const prev = await withBusy(btn, 'Revisando…',
+            () => api.retroCosting({ rates: ratesPayload() }));
+          paintPreview(prev);
+        } catch (e) { toast(e.message || 'No se pudo revisar', 'error', 10000); }
+      });
+    }
+
+    function paintPreview(res) {
+      clear(panel);
+      const t = res.totals || {};
+      panel.append(
+        el('p', { class: 'text-[12px] text-ink-700' }, [
+          'Se costearían ',
+          el('strong', { text: `${t.lots || 0} bache(s)` }),
+          ` · ${fmtKg2(t.kg_input)} de entrada · `,
+          el('strong', { class: 'text-navy', text: cop(t.total_cost_cop) }),
+        ]),
+        el('p', { class: 'text-[11px] text-ink-500 font-mono',
+          text: `materia ${cop(t.purchase_cost_cop)} · T1 ${cop(t.t1_cost_cop)}` }),
+        el('div', { class: 'max-h-[40vh] overflow-y-auto border-t border-sand pt-1' },
+          (res.plan || []).map((p) => el('div', {
+            class: 'grid grid-cols-[1fr_5rem_6rem_7rem] gap-2 items-baseline py-1 border-b border-sand text-[11px] font-mono',
+          }, [
+            el('span', { class: 'text-navy', text: p.code }),
+            el('span', { class: 'text-ink-500', text: fmtDate(p.ready_date) }),
+            el('span', { class: 'text-right', text: fmtKg2(p.kg_dried) }),
+            el('span', { class: 'text-right', text: `${cop(p.cost_per_kg_dried)}/kg` }),
+          ]))),
+      );
+
+      if ((res.skipped || []).length > 0) {
+        // Lo que NO se va a costear y por qué: sin esto habría que
+        // adivinar por qué el total no cuadra con lo que se esperaba.
+        const reasons = [...new Set(res.skipped.map((s) => s.reason))];
+        panel.append(el('p', {
+          class: 'text-[11px] rounded-md border px-2 py-1.5 mt-1',
+          style: 'background:#fffbeb;border-color:#fcd34d;color:#92400e;',
+          text: `${res.skipped.length} bache(s) quedan por fuera: ${reasons.join('; ')}.`,
+        }));
+      }
+
+      paintActions('Aplicar el costeo', async (btn) => {
+        try {
+          const done = await withBusy(btn, 'Aplicando…',
+            () => api.retroCosting({ rates: ratesPayload(), confirm: true }));
+          toast(`${done.created} bache(s) costeados · ${cop(done.totals.total_cost_cop)}`,
+            'success', 7000);
+          if (done.warning) toast(done.warning, 'warning', 10000);
+          close({ ok: true });
+          // Recargar para que el inventario muestre lo nuevo.
+          if (typeof window !== 'undefined' && window.location) window.location.reload();
+        } catch (e) { toast(e.message || 'No se pudo aplicar', 'error', 12000); }
+      });
+    }
+
+    function unusableNote(unusable) {
+      return el('p', {
+        class: 'text-[11px] rounded-md border px-2 py-1.5 mt-1',
+        style: 'background:#fffbeb;border-color:#fcd34d;color:#92400e;',
+        text: `${unusable.length} bache(s) no se pueden costear: `
+            + `${unusable.map((u) => `${u.code} (${u.reason})`).join(', ')}.`,
+      });
+    }
+
+    // Arranca pidiendo el diagnóstico: qué meses hay y cuántos baches.
+    panel.append(el('p', { class: 'text-[12px] text-ink-300 italic', text: 'Buscando baches sin costear…' }));
+    clear(actions);
+    api.retroCosting({})
+      .then(paintMonths)
+      .catch((e) => {
+        clear(panel);
+        panel.append(el('p', { class: 'text-[12px] text-crit', text: e.message }));
+        actions.append(el('button', { class: 'ctrm-btn', type: 'button',
+          onClick: () => close(null) }, ['Cerrar']));
+      });
+
+    return el('div', { class: 'space-y-3' }, [
+      el('p', { class: 'text-[11px] text-ink-500',
+        text: 'El T1 de cada bache sale de la tarifa vigente a SU fecha de salida, no la de hoy. '
+            + 'Si no hay tarifa que cubra esa fecha, el bache queda por fuera y se te dice.' }),
+      panel,
+      actions,
+    ]);
+  }, { title: 'Costear baches de atrás', wide: true });
 }

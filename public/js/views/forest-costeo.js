@@ -71,6 +71,16 @@ export async function forestCosteoView() {
     clear(root);
     root.append(
       monthSection(),
+      mandatesSection(closures, async (payload) => {
+        try {
+          const r = await api.monthlyMandatesSave({ months: payload });
+          toast(`${r.saved} mes(es) guardados`, 'success', 6000);
+          const cl = await api.monthlyClosuresList({});
+          closures = (cl && cl.closures) || [];
+          ytd = (cl && cl.ytd) || null;
+          redraw();
+        } catch (e) { toast(e.message, 'error', 10000); }
+      }),
       ytdSection(ytd, closures),
       divergenceSection(divergent),
       lotsSection(lots, lotCounts, stageFilter, async (next) => {
@@ -85,6 +95,94 @@ export async function forestCosteoView() {
         redraw();
       }),
     );
+  }
+
+  // ── Mandato por mes, en bloque ───────────────────────────────
+  // Para no dar doce vueltas por el cierre mensual cuando se sube un
+  // año de historia. El mandato lo digita el operario; lo absorbido lo
+  // recalcula el servidor desde los snapshots y nunca lo toma de acá.
+  function mandatesSection(rows, onSave) {
+    const now = new Date(Date.now() - 5 * 3600 * 1000);
+    const yearInput = el('input', {
+      type: 'number', min: '2020', max: '2100', step: '1',
+      value: String(now.getUTCFullYear()), class: 'ctrm-input mono w-24',
+    });
+    const grid = el('div', { class: 'space-y-1' });
+    const inputs = new Map();
+
+    const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun',
+                 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+    function paint() {
+      clear(grid);
+      inputs.clear();
+      const y = Number(yearInput.value);
+      const byMonth = new Map((rows || []).filter((c) => Number(c.year) === y)
+        .map((c) => [Number(c.month), c]));
+      let cargados = 0;
+
+      grid.append(el('div', { class: 'grid grid-cols-[4rem_1fr_1fr] gap-2 text-[10px] uppercase tracking-eyebrow text-ink-500' }, [
+        el('span', { text: 'Mes' }),
+        el('span', { text: 'Mandato real' }),
+        el('span', { class: 'text-right', text: 'Absorbido' }),
+      ]));
+
+      for (let m = 1; m <= 12; m += 1) {
+        const c = byMonth.get(m);
+        const has = c && c.actual_mandate_cop != null;
+        if (has) cargados += 1;
+        const inp = el('input', {
+          type: 'number', min: '0', step: '1000', class: 'ctrm-input mono text-[12px]',
+          value: has ? String(Math.round(Number(c.actual_mandate_cop))) : '',
+          placeholder: has ? '' : 'sin cargar',
+        });
+        inputs.set(m, inp);
+        grid.append(el('div', { class: 'grid grid-cols-[4rem_1fr_1fr] gap-2 items-center py-1 border-t border-sand' }, [
+          el('span', { class: 'text-[12px] text-ink-700', text: `${MES[m - 1]} ${y}` }),
+          inp,
+          el('span', { class: 'font-mono text-[11px] text-right text-ink-500',
+            text: c ? cop(c.absorbed_total_cop) : '—' }),
+        ]));
+      }
+
+      grid.append(el('p', { class: 'text-[11px] text-ink-500 mt-1',
+        text: `${cargados} de 12 meses con mandato cargado. Un mes que dejes en blanco se salta: `
+            + 'no se borra lo que ya estaba.' }));
+    }
+
+    yearInput.addEventListener('change', paint);
+    paint();
+
+    const saveBtn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
+      ['Guardar los meses']);
+    saveBtn.addEventListener('click', async () => {
+      const y = Number(yearInput.value);
+      const payload = [];
+      for (const [m, inp] of inputs) {
+        payload.push({ year: y, month: m, cop: inp.value });
+      }
+      const months = payload
+        .filter((p) => p.cop !== '')
+        .map((p) => ({ year: p.year, month: p.month, actual_mandate_cop: Number(p.cop) }));
+      if (months.length === 0) { toast('No escribiste ningún mandato', 'warning'); return; }
+      await withBusy(saveBtn, 'Guardando…', () => onSave(months));
+    });
+
+    return el('section', { class: 'ctrm-card ctrm-card-pad mt-4 space-y-2' }, [
+      el('div', { class: 'flex flex-wrap items-center justify-between gap-2' }, [
+        el('p', { class: 'eyebrow text-[10px]', text: 'Mandato por mes' }),
+        el('div', { class: 'flex items-center gap-2' }, [
+          el('span', { class: 'text-[11px] text-ink-500', text: 'Año' }),
+          yearInput,
+        ]),
+      ]),
+      el('p', { class: 'text-[12px] text-ink-500',
+        text: 'Lo que el mandato costó de verdad cada mes, según tu contabilidad. El absorbido lo '
+            + 'calcula el sistema desde los costos congelados; la diferencia entre los dos es el '
+            + 'desfase.' }),
+      grid,
+      el('div', { class: 'flex justify-end' }, [saveBtn]),
+    ]);
   }
 
   // ── Divergencia de kg ────────────────────────────────────────

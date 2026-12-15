@@ -100,6 +100,21 @@ const CANNED = {
     { id: 's3', name: 'Viejo', kind: 'third_party', region: null, active: false },
   ] },
   '/api/infusions-list': { infusions: [{ id: 'i1', name: 'Mango' }] },
+  '/api/retro-costing': {
+    table_missing: false,
+    months: [
+      { ym: '2026-04', lots: 12, kg_input: 11000, kg_dried: 2300 },
+      { ym: '2026-11', lots: 3, kg_input: 2800, kg_dried: 590 },
+    ],
+    lots: [], unusable: [],
+    message: 'Digita el costo por kg de cada mes para ver qué se costearía.',
+  },
+  '/api/monthly-closures-list': { closures: [
+    { year: 2026, month: 4, actual_mandate_cop: 140000000, absorbed_total_cop: 580000,
+      mandate_difference_cop: 139420000 },
+    { year: 2026, month: 11, actual_mandate_cop: null, absorbed_total_cop: 930000,
+      mandate_difference_cop: null },
+  ], ytd: null },
   '/api/inventory-value': {
     table_missing: false,
     tariff: { effective_from: '2026-01-01', t1_per_kg_net: 630, t2_per_kg_own_net: 6000 },
@@ -745,4 +760,33 @@ test('admin-inventario · las cuatro etapas, con lo estimado aparte', async () =
   assert.match(text, /no suman pesos/, 'la cereza propia en patio');
   assert.match(text, /ESTIMADO a la tarifa vigente/);
   assert.match(text, /tarifa vigente desde 2026-01-01/);
+});
+
+test('admin-inventario · ofrece costear los baches de atrás', async () => {
+  const mod = await import(viewUrl('admin-inventario.js'));
+  const node = await mod.adminInventarioView({ session: SESSIONS.admin });
+  const text = node.textContent || '';
+  assert.match(text, /Baches sin costear/);
+  assert.match(text, /Costear baches de atrás/);
+  // Y explica POR QUE puede decir que nada tiene costeo.
+  assert.match(text, /se congela cuando sale en seco/);
+  assert.match(text, /crear la tarifa ahora no los arregla/);
+});
+
+test('forest-costeo · carga el mandato de los doce meses', async () => {
+  const mod = await import(viewUrl('forest-costeo.js'));
+  const node = await mod.forestCosteoView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const text = node.textContent || '';
+
+  assert.match(text, /Mandato por mes/);
+  for (const m of ['ene 2026', 'abr 2026', 'dic 2026']) {
+    assert.ok(text.includes(m), `falta el mes ${m}`);
+  }
+  // Lo ya cargado viene puesto; lo que falta queda en blanco.
+  const vals = [...node.querySelectorAll('input[type=number]')].map((i) => i.value);
+  assert.ok(vals.includes('140000000'), 'abril ya tenía mandato y debe venir cargado');
+  assert.match(text, /1 de 12 meses con mandato cargado/);
+  // Y se dice que un mes en blanco no borra nada.
+  assert.match(text, /no se borra lo que ya estaba/);
 });

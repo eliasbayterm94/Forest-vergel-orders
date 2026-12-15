@@ -2,6 +2,7 @@
 
 const { requireAuth } = require('./_lib/auth');
 const { getSupabase } = require('./_lib/supabase');
+const { computeMonthAbsorbed } = require('./_lib/monthlyClosure');
 const { ok, created, badReq, serverErr, methodNotAllowed, parseJson } = require('./_lib/respond');
 
 /**
@@ -37,35 +38,22 @@ exports.handler = requireAuth(['admin'], async (event, _ctx, session) => {
   const bpRev = optCop(body.byproduct_revenue_cop, 'byproduct_revenue_cop');
   if (bpRev.err) return badReq(bpRev.err, 'INVALID_BYPRODUCT_REVENUE');
 
-  const from = `${year}-${String(month).padStart(2, '0')}-01`;
-  const to = month === 12
-    ? `${year + 1}-01-01`
-    : `${year}-${String(month + 1).padStart(2, '0')}-01`;
-
   const sb = getSupabase();
 
-  // Recomputed here on purpose: never trust totals coming from a screen.
-  const { data: snaps, error } = await sb
-    .from('lot_cost_snapshots')
-    .select('t1_cost_cop, t2_cost_cop, kg_input_net_total, kg_dried_output')
-    .is('voided_at', null)
-    .gte('snapshot_date', from)
-    .lt('snapshot_date', to);
-  if (error) return serverErr('Failed to load snapshots', error.message);
-
-  const rows = snaps || [];
-  const r2 = (n) => Math.round(n * 100) / 100;
-  const sum = (f) => rows.reduce((s, r) => s + Number(r[f] || 0), 0);
+  // El lado absorbido vive en _lib/monthlyClosure.js porque la carga de
+  // varios meses usa exactamente el mismo cálculo. Se recalcula acá a
+  // propósito: nunca se toman los totales de la pantalla.
+  const abs = await computeMonthAbsorbed(sb, year, month);
+  if (!abs.ok) return serverErr('Failed to load snapshots', abs.message);
+  const { absorbed_t1_cop, absorbed_t2_cop, snapshot_count,
+          kg_net_processed, kg_dried_produced } = abs.totals;
 
   const payload = {
     year, month,
-    absorbed_t1_cop: r2(sum('t1_cost_cop')),
-    absorbed_t2_cop: r2(sum('t2_cost_cop')),
+    absorbed_t1_cop, absorbed_t2_cop,
     actual_mandate_cop: mandate.value,
     byproduct_revenue_cop: bpRev.value,
-    snapshot_count: rows.length,
-    kg_net_processed: r2(sum('kg_input_net_total')),
-    kg_dried_produced: r2(sum('kg_dried_output')),
+    snapshot_count, kg_net_processed, kg_dried_produced,
     closed_at: new Date().toISOString(),
     closed_by: (session && (session.username || session.role)) || null,
     notes: body.notes ? String(body.notes).trim().slice(0, 1000) || null : null,
