@@ -34,6 +34,13 @@ const { ok, badReq, serverErr, methodNotAllowed, parseJson } = require('./_lib/r
  *
  * Correrlo dos veces no duplica: un bache que ya quedó costeado deja de
  * aparecer, y el índice único de snapshot vivo lo respalda.
+ *
+ * Las MEZCLAS van en una segunda pasada, después de los baches
+ * normales. Una mezcla no se costea con un promedio de materia: hereda
+ * el costo ponderado de sus componentes, y para eso los componentes
+ * tienen que estar costeados primero. Por eso el orden importa y por eso
+ * la segunda pasada reusa el mismo snapshotLotAtDryExit del camino de
+ * producción en vez de una fórmula aparte.
  */
 const r2 = (n) => Math.round(n * 100) / 100;
 const ymOf = (d) => String(d || '').slice(0, 7);
@@ -209,11 +216,58 @@ exports.handler = requireAuth(['admin'], async (event, _ctx, session) => {
     return serverErr('No se pudieron crear los costeos retroactivos', insErr.message);
   }
 
+  // ── Segunda pasada: las mezclas ────────────────────────────────────
+  // Ahora que los componentes tienen costo, las mezclas pueden heredar
+  // el suyo. Se usa el MISMO camino que al salir en seco: una mezcla no
+  // se costea con un promedio de materia, y tener una segunda fórmula
+  // sería como terminan costeando distinto.
+  const blends = { costed: 0, failed: [] };
+  const { data: blendLots } = await sb
+    .from('production_lots')
+    .select('id, bache_code, blend_code, lot_code, ready_date')
+    .eq('is_blend', true)
+    .in('status', ['Ready', 'Delivered'])
+    .not('ready_date', 'is', null);
+
+  if ((blendLots || []).length > 0) {
+    const { snapshotLotAtDryExit } = require('./_lib/costSnapshot');
+    for (const b of blendLots) {
+      const code = b.blend_code || b.bache_code || b.lot_code || b.id;
+      let res;
+      try {
+        res = await snapshotLotAtDryExit(sb, {
+          lotId: b.id,
+          readyDate: b.ready_date,
+          actor: (session && (session.username || session.role)) || null,
+        });
+      } catch (e) {
+        res = { ok: false, skipped: 'error', message: e.message };
+      }
+      if (res && res.ok) blends.costed += 1;
+      // already_costed no es una falla: ya estaba, y volver a intentarlo
+      // es lo normal cuando se corre esto más de una vez.
+      else if (res && res.skipped !== 'already_costed') {
+        blends.failed.push({ code, reason: res.message || res.skipped });
+      }
+    }
+  }
+
+  const warnings = [];
+  if (skipped.length > 0) {
+    warnings.push(`${skipped.length} bache(s) quedaron sin costear: `
+      + `${[...new Set(skipped.map((s) => s.reason))].join('; ')}.`);
+  }
+  if (blends.failed.length > 0) {
+    warnings.push(`${blends.failed.length} mezcla(s) no heredaron costo: `
+      + `${blends.failed.slice(0, 5).map((b) => b.code).join(', ')}`
+      + `${blends.failed.length > 5 ? '…' : ''}. `
+      + 'Suele ser porque alguno de sus componentes sigue sin costear.');
+  }
+
   return ok({
     created: (written || []).length,
+    blends,
     plan, skipped, unusable, totals,
-    warning: skipped.length > 0
-      ? `${skipped.length} bache(s) quedaron sin costear: ${[...new Set(skipped.map((s) => s.reason))].join('; ')}.`
-      : null,
+    warning: warnings.length > 0 ? warnings.join(' ') : null,
   });
 });

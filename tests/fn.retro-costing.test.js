@@ -202,3 +202,102 @@ test('retro: solo admin', async () => {
     assert.equal(parseRes(await retro(postEvent({}, { role }))).status, 403, role);
   }
 });
+
+// ══════════════════════════════════════════════════════════════
+// SEGUNDA PASADA: LAS MEZCLAS
+// ══════════════════════════════════════════════════════════════
+//
+// Una mezcla no se costea con un promedio de materia: hereda el costo
+// ponderado de sus componentes. Por eso va DESPUES de los baches
+// normales, y por eso reusa el mismo camino que al salir en seco.
+
+function blendFixture() {
+  return createFakeSupabase({
+    costing_parameters: [
+      { id: 'p1', effective_from: '2026-01-01', t1_per_kg_net: 630, t2_per_kg_own_net: 6000 },
+    ],
+    production_lots: [
+      // Dos componentes sin costear
+      { id: 'l-a', bache_code: '26-A', status: 'Ready', ready_date: '2026-11-10',
+        lot_kind: 'main', is_blend: false, kg_input_initial: 1000, kg_dried_output: 200 },
+      { id: 'l-b', bache_code: '26-B', status: 'Ready', ready_date: '2026-11-12',
+        lot_kind: 'main', is_blend: false, kg_input_initial: 500, kg_dried_output: 100 },
+      // La mezcla que sale de los dos
+      { id: 'l-mz', blend_code: 'MZ-2026-0004', status: 'Ready', ready_date: '2026-11-20',
+        lot_kind: 'main', is_blend: true, kg_dried_output: 300 },
+    ],
+    lot_blend_components: [
+      { blend_lot_id: 'l-mz', source_lot_id: 'l-a', kg_dried_used: 200 },
+      { blend_lot_id: 'l-mz', source_lot_id: 'l-b', kg_dried_used: 100 },
+    ],
+    lot_cost_snapshots: [],
+  });
+}
+
+test('retro: la mezcla hereda DESPUES de que sus componentes queden costeados', async () => {
+  const fake = blendFixture();
+  setFake(fake);
+  const r = parseRes(await retro(asAdmin({
+    rates: [{ year: 2026, month: 11, cop_per_kg: 3900 }],
+    confirm: true,
+  })));
+  assert.equal(r.status, 200);
+  // Los dos componentes, por el promedio de materia.
+  assert.equal(r.body.created, 2);
+  // Y la mezcla, heredando.
+  assert.equal(r.body.blends.costed, 1);
+  assert.deepEqual(r.body.blends.failed, []);
+
+  const mz = fake._db.lot_cost_snapshots.find((s) => s.production_lot_id === 'l-mz');
+  assert.ok(mz, 'la mezcla tiene que quedar costeada');
+  assert.equal(mz.source_kind, 'inherited_blend');
+  // 26-A: (1000x3900 + 1000x630) / 200 = 22.650 COP/kg
+  // 26-B: ( 500x3900 +  500x630) / 100 = 22.650 COP/kg
+  // Mezcla: 300 kg al mismo costo -> 6.795.000
+  assert.equal(Number(mz.total_cost_cop), 6795000);
+});
+
+test('retro: una mezcla con un componente sin costear NO hereda a medias', async () => {
+  // Costear parcialmente subestimaría la mezcla.
+  const fake = blendFixture();
+  setFake(fake);
+  // Solo noviembre 10 tiene tarifa de materia; el componente del 12
+  // queda por fuera al no cubrirlo el mes... se cubre igual, así que
+  // en su lugar se saca un componente de la lista de candidatos.
+  fake._db.production_lots.find((l) => l.id === 'l-b').kg_dried_output = 0;
+
+  const r = parseRes(await retro(asAdmin({
+    rates: [{ year: 2026, month: 11, cop_per_kg: 3900 }],
+    confirm: true,
+  })));
+  assert.equal(r.body.created, 1, 'solo el componente usable');
+  assert.equal(r.body.blends.costed, 0);
+  assert.equal(r.body.blends.failed.length, 1);
+  assert.match(r.body.blends.failed[0].reason, /no están costeados/);
+  assert.match(r.body.warning, /no heredaron costo/);
+});
+
+test('retro: una mezcla ya costeada no cuenta como falla', async () => {
+  const fake = blendFixture();
+  fake._db.lot_cost_snapshots.push({
+    id: 'sm', production_lot_id: 'l-mz', voided_at: null,
+    total_cost_cop: 6795000, cost_per_kg_dried: 22650, source_kind: 'inherited_blend',
+  });
+  setFake(fake);
+  const r = parseRes(await retro(asAdmin({
+    rates: [{ year: 2026, month: 11, cop_per_kg: 3900 }],
+    confirm: true,
+  })));
+  assert.equal(r.body.blends.costed, 0);
+  assert.deepEqual(r.body.blends.failed, [], 'already_costed no es una falla');
+});
+
+test('retro: las mezclas nunca entran al plan de materia', async () => {
+  // Costearlas con un promedio de materia contaría el mismo café dos
+  // veces: una en el componente y otra en la mezcla.
+  setFake(blendFixture());
+  const r = parseRes(await retro(asAdmin({})));
+  const codes = r.body.lots.map((l) => l.code);
+  assert.ok(!codes.includes('MZ-2026-0004'), 'la mezcla no es candidata de materia');
+  assert.deepEqual(codes.sort(), ['26-A', '26-B']);
+});
