@@ -202,26 +202,36 @@ function exportSection() {
   const btn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
     ['Descargar CSV de baches']);
 
-  btn.addEventListener('click', () => withBusy(btn, async () => {
-    const q = shippedBox.checked ? { include_shipped: 'true' } : {};
-    const r = await api.lotsInventoryExport(q);
-    const rows = r.lots || [];
-    if (rows.length === 0) {
-      toast('No hay baches en proceso ni en bodega.', 'info');
-      return;
+  // El catch es necesario: withBusy no atrapa nada, asi que un fallo se
+  // iria como rechazo no manejado y el boton no haria NADA visible.
+  btn.addEventListener('click', async () => {
+    try {
+      await withBusy(btn, 'Preparando…', async () => {
+        const q = shippedBox.checked ? { include_shipped: 'true' } : {};
+        const r = await api.lotsInventoryExport(q);
+        const rows = r.lots || [];
+        if (rows.length === 0) {
+          hint.textContent = 'No hay baches en proceso ni en bodega.';
+          toast('No hay baches en proceso ni en bodega.', 'info');
+          return;
+        }
+        const headers = Object.keys(rows[0]);
+        const okDl = downloadCsv(headers, rows.map((x) => headers.map((h) => x[h])),
+          'baches-inventario');
+        const c = r.counts || {};
+        const part = (k, label) => (c[k] && c[k].baches
+          ? `${c[k].baches} ${label} (${fmtKg2(c[k].kg_seco)} kg secos)` : null);
+        const resumen = [part('en_proceso', 'en proceso'), part('en_bodega', 'en bodega'),
+          shippedBox.checked ? part('despachado', 'despachados') : null]
+          .filter(Boolean).join(' · ');
+        hint.textContent = (okDl ? 'Descargado: ' : 'Preparado: ') + resumen
+          + `. ${rows.length} filas en total, contando parciales.`;
+      });
+    } catch (e) {
+      hint.textContent = 'No se pudo bajar el CSV: ' + e.message;
+      toast('No se pudo bajar el CSV: ' + e.message, 'error');
     }
-    const headers = Object.keys(rows[0]);
-    downloadCsv(headers, rows.map((x) => headers.map((h) => x[h])),
-      'baches-inventario');
-    const c = r.counts || {};
-    const part = (k, label) => (c[k] && c[k].baches
-      ? `${c[k].baches} ${label} (${fmtKg2(c[k].kg_seco)} kg secos)` : null);
-    hint.textContent = 'Descargado: '
-      + [part('en_proceso', 'en proceso'), part('en_bodega', 'en bodega'),
-         shippedBox.checked ? part('despachado', 'despachados') : null]
-        .filter(Boolean).join(' · ')
-      + `. ${rows.length} filas en total, contando parciales.`;
-  }));
+  });
 
   return el('section', { class: 'ctrm-card ctrm-card-pad mt-3 space-y-2' }, [
     el('p', { class: 'eyebrow text-[10px]', text: 'Exportar para conciliar' }),

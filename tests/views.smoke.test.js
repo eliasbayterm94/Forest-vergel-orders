@@ -115,6 +115,20 @@ const CANNED = {
     { year: 2026, month: 11, actual_mandate_cop: null, absorbed_total_cop: 930000,
       mandate_difference_cop: null },
   ], ytd: null },
+  '/api/lots-inventory-export': {
+    lots: [
+      { tipo: 'bache', parcial: '', bache: '26-476', etapa: 'en bodega',
+        kg_seco: 200, kg_verde: 120, notas: 'con coma, a proposito' },
+      { tipo: 'parcial', parcial: 'A', bache: '26-476A', etapa: 'en bodega',
+        kg_seco: 120, kg_verde: 72, notas: '' },
+    ],
+    counts: {
+      en_proceso: { baches: 0, kg_seco: 0, kg_verde: 0 },
+      en_bodega: { baches: 1, kg_seco: 200, kg_verde: 120 },
+      despachado: { baches: 0, kg_seco: 0, kg_verde: 0 },
+    },
+    include_shipped: false,
+  },
   '/api/inventory-value': {
     table_missing: false,
     tariff: { effective_from: '2026-01-01', t1_per_kg_net: 630, t2_per_kg_own_net: 6000 },
@@ -789,4 +803,57 @@ test('forest-costeo · carga el mandato de los doce meses', async () => {
   assert.match(text, /1 de 12 meses con mandato cargado/);
   // Y se dice que un mes en blanco no borra nada.
   assert.match(text, /no se borra lo que ya estaba/);
+});
+
+
+// Apretar el boton de descarga de verdad.
+//
+// Hace falta porque el smoke solo renderiza: no hace clic. Una llamada
+// mal formada (withBusy recibe tres argumentos, no dos) deja el boton
+// renderizado y bonito, y al apretarlo no pasa NADA — el error se va
+// como rechazo no manejado, sin toast ni consola para el usuario.
+test('admin-inventario · el boton de CSV descarga de verdad', async () => {
+  const mod = await import(viewUrl('admin-inventario.js'));
+  const node = await mod.adminInventarioView({ session: SESSIONS.admin });
+
+  const btn = [...node.querySelectorAll('button')]
+    .find((b) => /Descargar CSV/i.test(b.textContent || ''));
+  assert.ok(btn, 'deberia existir el boton de descargar CSV');
+
+  // Capturar la descarga: el blob y el nombre del archivo.
+  const captured = { clicks: 0, name: null, blob: null };
+  const realCreate = dom.window.URL.createObjectURL;
+  const realRevoke = dom.window.URL.revokeObjectURL;
+  dom.window.URL.createObjectURL = (b) => { captured.blob = b; return 'blob:fake'; };
+  dom.window.URL.revokeObjectURL = () => {};
+  const realClick = dom.window.HTMLAnchorElement.prototype.click;
+  dom.window.HTMLAnchorElement.prototype.click = function click() {
+    captured.clicks += 1;
+    captured.name = this.download;
+  };
+
+  try {
+    btn.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+  } finally {
+    dom.window.URL.createObjectURL = realCreate;
+    dom.window.URL.revokeObjectURL = realRevoke;
+    dom.window.HTMLAnchorElement.prototype.click = realClick;
+  }
+
+  assert.equal(captured.clicks, 1, 'el clic deberia disparar UNA descarga');
+  assert.match(captured.name || '', /^baches-inventario-\d{4}-\d{2}-\d{2}\.csv$/);
+  assert.ok(captured.blob, 'deberia haber armado un blob');
+
+  const text = await captured.blob.text();
+  const lines = text.split('\n');
+  assert.match(lines[0], /^\ufeff?tipo,parcial,bache,etapa/,
+    'el encabezado sale de las llaves de la primera fila');
+  assert.match(text, /26-476A/);
+  assert.match(text, /"con coma, a proposito"/,
+    'una nota con coma va escapada, o corre las columnas');
+
+  // El boton vuelve a quedar usable y dice que se descargo.
+  assert.equal(btn.disabled, false, 'el boton no puede quedar bloqueado');
+  assert.match(node.textContent || '', /Descargado:/);
 });
