@@ -112,6 +112,7 @@ export async function adminInventarioView() {
 
     detailSection(data),
     exportSection(),
+    recostSection(),
     retroSection(),
   );
 
@@ -246,6 +247,93 @@ function exportSection() {
     btn,
     hint,
   ]);
+}
+
+/**
+ * Recostear baches que perdieron su costo (snapshot anulado) usando la
+ * MATERIA DECLARADA. Distinto de "Costear baches de atras", que ignora
+ * la materia y cobra todo como comprado a un precio digitado.
+ */
+function recostSection() {
+  const btn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
+    ['Recostear con la materia declarada']);
+  btn.addEventListener('click', () => recostModal());
+  return el('section', { class: 'ctrm-card ctrm-card-pad mt-3 space-y-2' }, [
+    el('p', { class: 'eyebrow text-[10px]', text: 'Recostear' }),
+    el('p', { class: 'text-[12px] text-ink-500',
+      text: 'Para baches que salieron en seco y perdieron su costo porque se anuló el '
+          + 'snapshot. Usa la materia declarada de cada uno, así que respeta propio (T2), '
+          + 'comprado (precio congelado) y flotes (costo cero). No es lo mismo que '
+          + '«Costear baches de atrás», que ignora la materia y cobra todo como comprado.' }),
+    btn,
+  ]);
+}
+
+function recostModal() {
+  return openModal(({ close }) => {
+    const ta = el('textarea', {
+      class: 'ctrm-input mono', rows: '6',
+      placeholder: 'Un código de bache por línea, o separados por coma',
+    });
+    const panel = el('div', { class: 'space-y-2' });
+    const actions = el('div', { class: 'flex justify-end gap-2 pt-1' });
+    const codes = () => ta.value.split(/[\n,;]+/).map((c) => c.trim()).filter(Boolean);
+
+    const verBtn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
+      ['Ver qué se costearía']);
+    verBtn.addEventListener('click', async () => {
+      const list = codes();
+      if (list.length === 0) { toast('Pega al menos un código', 'warning'); return; }
+      try {
+        await withBusy(verBtn, 'Revisando…', async () => {
+          const r = await api.lotsRecost({ bache_codes: list });
+          clear(panel); clear(actions);
+          const sinMat = (r.plan || []).filter((p) => p.sin_materia);
+          panel.append(
+            el('p', { class: 'text-[12px]',
+              text: `Se costearían ${(r.plan || []).length} bache(s).` }),
+            ...(sinMat.length
+              ? [el('p', { class: 'text-[12px] text-crit',
+                  text: `Ojo: ${sinMat.length} no tienen materia declarada (`
+                      + sinMat.map((p) => p.bache).join(', ')
+                      + '). Si los costeas así, solo les entra T1 — que es el problema '
+                      + 'que estamos arreglando. Decláralas primero.' })]
+              : []),
+            ...(r.skipped || []).length
+              ? [el('p', { class: 'text-[11px] text-ink-500',
+                  text: 'Se saltan: ' + r.skipped.map((s) => `${s.bache} (${s.por_que})`).join(' · ') })]
+              : [],
+          );
+          if ((r.plan || []).length > 0) {
+            const go = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
+              ['Confirmar y costear']);
+            go.addEventListener('click', async () => {
+              try {
+                await withBusy(go, 'Costeando…', async () => {
+                  const w = await api.lotsRecost({ bache_codes: list, confirm: true });
+                  const n = (w.done || []).length;
+                  const f = (w.failed || []).length;
+                  toast(`Costeados ${n}${f ? `, ${f} con problema` : ''}.`,
+                    f ? 'warning' : 'success', 7000);
+                  close({ ok: true });
+                });
+              } catch (e) { toast('No se pudo costear: ' + e.message, 'error'); }
+            });
+            actions.append(
+              el('button', { class: 'ctrm-btn ctrm-btn-ghost', type: 'button',
+                onClick: () => close(null) }, ['Cancelar']),
+              go);
+          }
+        });
+      } catch (e) { toast('No se pudo revisar: ' + e.message, 'error'); }
+    });
+
+    return el('div', { class: 'space-y-3' }, [
+      el('p', { class: 'text-[12px] text-ink-500',
+        text: 'Pega los códigos de los baches a recostear. Primero te muestro qué haría.' }),
+      ta, verBtn, panel, actions,
+    ]);
+  }, { title: 'Recostear con la materia declarada' });
 }
 
 function retroModal() {

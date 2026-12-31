@@ -188,5 +188,6 @@ export const api = {
   retroCosting:          (payload)  => request('POST', '/api/retro-costing', { body: payload }),
   inventoryValue:        (query)   => request('GET',  '/api/inventory-value',         { query }),
   lotsInventoryExport:   (query)   => request('GET',  '/api/lots-inventory-export',   { query }),
+  lotsRecost:            (payload) => request('POST', '/api/lots-recost',             { body: payload }),
   lotCostsReport:        (query)   => request('GET',  '/api/lot-costs-report',        { query }),
 };
