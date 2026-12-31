@@ -3,6 +3,9 @@
 const { requireAuth } = require('./_lib/auth');
 const { getSupabase } = require('./_lib/supabase');
 const { ok, serverErr, methodNotAllowed } = require('./_lib/respond');
+const {
+  driedLedger, sumBlendedKg, sumShippedFromPartials, sumHeldFromPartials, round2,
+} = require('./_lib/lotInventory');
 
 /**
  * GET /lots-inventory-export  (admin, forest)
@@ -52,22 +55,51 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
     // Que bache salio en que despacho. Un bache despachado no es
     // inventario de cierre, y marcarlo mal en cualquiera de los dos
     // sentidos mueve el total.
-    const shipped = new Map();
+    // Lo despachado se SUMA, no se marca si/no. Un bache de 4.357 kg
+    // que despacho 4.200 tiene 157 en bodega, no 4.357: tratar el
+    // despacho como un booleano reporta como inventario cafe que ya
+    // salio. La merma cuenta como kg salidos de bodega.
+    const shipped = new Map();   // lot_id -> {code,date,kg,sacos}  (ultimo despacho)
+    const shipKg = new Map();    // lot_id -> kg confirmados (whole/by-kg)
+    const heldKg = new Map();    // lot_id -> kg apartados en borrador
     {
       const { data, error: e2 } = await sb
         .from('shipment_lots')
-        .select('production_lot_id, kg_dried_shipped, num_sacos, shipments(shipment_code, shipment_date, status)')
-        .in('production_lot_id', ids);
+        .select('production_lot_id, kg_dried_shipped, kg_dried_merma, num_sacos, '
+          + 'shipments(shipment_code, shipment_date, status)')
+        .in('production_lot_id', ids)
+        .is('lot_partial_id', null);
       if (e2) throw new Error(e2.message);
       for (const r of data || []) {
-        const s = r.shipments || {};
-        if (s.status && s.status !== 'confirmed') continue;
-        shipped.set(r.production_lot_id, {
-          code: s.shipment_code || '',
-          date: s.shipment_date || '',
-          kg: r.kg_dried_shipped,
-          sacos: r.num_sacos,
-        });
+        const sh = r.shipments || {};
+        const kg = Number(r.kg_dried_shipped || 0) + Number(r.kg_dried_merma || 0);
+        const isDraft = sh.status === 'draft';
+        const bucket = isDraft ? heldKg : shipKg;
+        bucket.set(r.production_lot_id, (bucket.get(r.production_lot_id) || 0) + kg);
+        if (!isDraft) {
+          shipped.set(r.production_lot_id, {
+            code: sh.shipment_code || '',
+            date: sh.shipment_date || '',
+            kg: r.kg_dried_shipped,
+            sacos: r.num_sacos,
+          });
+        }
+      }
+    }
+
+    // Lo que este bache aporto a mezclas: salio de bodega igual que un
+    // despacho. Sin esto, el cafe mezclado se cuenta dos veces (en el
+    // bache fuente y en la mezcla).
+    const blended = new Map();
+    {
+      const { data, error: eb } = await sb
+        .from('lot_blend_components')
+        .select('source_lot_id, kg_dried_used')
+        .in('source_lot_id', ids);
+      if (eb) throw new Error(eb.message);
+      for (const r of data || []) {
+        blended.set(r.source_lot_id,
+          (blended.get(r.source_lot_id) || 0) + Number(r.kg_dried_used || 0));
       }
     }
 
@@ -122,11 +154,28 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
     const out = [];
     for (const l of rows) {
       const sh = shipped.get(l.id) || null;
-      const etapa = sh ? 'despachado'
-        : l.status === 'Delivered' ? 'entregado'
-        : l.status === 'Ready' ? 'en bodega'
+      const ps = partials.get(l.id) || [];
+
+      // La MISMA matematica que /finca/punto-final: disponible =
+      // producido - mezclado - despachado - apartado. Una segunda
+      // formula aqui seria como la pantalla y el CSV dejan de cuadrar.
+      const dl = driedLedger({
+        kgDriedOutput: l.kg_dried_output,
+        blendedKg: blended.get(l.id) || 0,
+        shippedPartialsKg: sumShippedFromPartials(ps),
+        shippedWholeKg: shipKg.get(l.id) || 0,
+        heldKg: sumHeldFromPartials(ps) + (heldKg.get(l.id) || 0),
+      });
+
+      // "En bodega" es tener saldo, no el estado del bache. Un bache
+      // Ready que ya se despacho entero sigue siendo Ready y no queda
+      // ni un kg: contarlo como inventario infla el total.
+      const quedaSaldo = dl.available > 0.01 || dl.held > 0.01;
+      const etapa = (l.status === 'Delivered' || (dl.out > 0.01 && !quedaSaldo))
+          ? 'despachado'
+        : (l.status === 'Ready') ? (quedaSaldo ? 'en bodega' : 'despachado')
         : 'en proceso';
-      if (!includeShipped && (etapa === 'despachado' || etapa === 'entregado')) continue;
+      if (!includeShipped && etapa === 'despachado') continue;
       const code = l.bache_code || l.lot_code || '';
       out.push({
         tipo: 'bache',
@@ -141,6 +190,10 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
         kg_entrada: num(l.kg_input_initial != null ? l.kg_input_initial : l.kg_cherry_input),
         kg_despulpado: num(l.kg_despulpado_input),
         kg_seco: num(l.kg_dried_output),
+        kg_en_bodega: round2(dl.available),
+        kg_mezclado: round2(dl.blended),
+        kg_salido: round2(dl.shipped),
+        kg_apartado: round2(dl.held),
         kg_verde: num(l.kg_green_actual),
         kg_verde_esperado: num(l.kg_green_expected),
         factor: num(l.factor_rendimiento),
@@ -176,6 +229,10 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
           kg_entrada: null,
           kg_despulpado: null,
           kg_seco: num(p.kg_dried),
+          kg_en_bodega: null,
+          kg_mezclado: null,
+          kg_salido: null,
+          kg_apartado: null,
           kg_verde: num(p.kg_green_yield),
           kg_verde_esperado: null,
           factor: num(p.factor_rendimiento),
@@ -203,7 +260,8 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
       const k = r.etapa === 'en proceso' ? 'en_proceso'
         : r.etapa === 'en bodega' ? 'en_bodega' : 'despachado';
       counts[k].baches += 1;
-      counts[k].kg_seco = round2(counts[k].kg_seco + (r.kg_seco || 0));
+      counts[k].kg_seco = round2(counts[k].kg_seco
+        + (k === 'en_bodega' ? (r.kg_en_bodega || 0) : (r.kg_seco || 0)));
       counts[k].kg_verde = round2(counts[k].kg_verde + (r.kg_verde || 0));
     }
 
@@ -225,4 +283,3 @@ function num(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
-function round2(n) { return Math.round(n * 100) / 100; }

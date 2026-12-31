@@ -169,3 +169,80 @@ test('sin baches devuelve listas vacías, no revienta', async () => {
   assert.deepEqual(r.body.lots, []);
   assert.equal(r.body.counts.en_bodega.baches, 0);
 });
+
+// ── Lo que estaba mal y nadie atrapaba ──────────────────────────────
+//
+// El export reportaba kg_dried_output (todo lo que el bache produjo)
+// como si fuera lo que hay en bodega. Un bache de 4.357 kg que ya
+// despacho 4.200 aparecia con 4.357 en bodega. Contra el conteo fisico
+// eso inventa un faltante que no existe, y a escala de todo el
+// inventario la cifra se vuelve inservible.
+
+test('un despacho PARCIAL descuenta del saldo en bodega', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, kg_dried_output: 500 }],
+    shipment_lots: [{ shipment_id: 'S1', production_lot_id: 'L1',
+      lot_partial_id: null, kg_dried_shipped: 480, num_sacos: 14,
+      shipments: { shipment_code: 'DSP-1', shipment_date: '2026-12-10',
+        status: 'confirmed' } }],
+  }));
+  const b = r.body.lots.find((x) => x.bache === '26-476');
+  assert.ok(b, 'con saldo todavia es inventario');
+  assert.equal(b.kg_seco, 500, 'lo que produjo no cambia');
+  assert.equal(b.kg_salido, 480);
+  assert.equal(b.kg_en_bodega, 20, 'lo que queda de verdad');
+  assert.equal(r.body.counts.en_bodega.kg_seco, 20,
+    'el total cuenta el saldo, no lo producido');
+});
+
+test('la merma cuenta como kg salidos de bodega', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, kg_dried_output: 500 }],
+    shipment_lots: [{ shipment_id: 'S1', production_lot_id: 'L1',
+      lot_partial_id: null, kg_dried_shipped: 480, kg_dried_merma: 15,
+      shipments: { shipment_code: 'DSP-1', shipment_date: '2026-12-10',
+        status: 'confirmed' } }],
+  }));
+  const b = r.body.lots.find((x) => x.bache === '26-476');
+  assert.equal(b.kg_en_bodega, 5, '500 - 480 - 15; sin la merma quedaria saldo fantasma');
+});
+
+test('lo que el bache aporto a una mezcla ya no esta en bodega', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, kg_dried_output: 500 }],
+    lot_blend_components: [{ blend_lot_id: 'MZ1', source_lot_id: 'L1',
+      kg_dried_used: 300 }],
+  }));
+  const b = r.body.lots.find((x) => x.bache === '26-476');
+  assert.equal(b.kg_mezclado, 300);
+  assert.equal(b.kg_en_bodega, 200,
+    'sin descontar la mezcla, ese cafe se cuenta dos veces: en el bache y en el blend');
+});
+
+test('un bache Ready despachado ENTERO ya no es inventario', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, kg_dried_output: 500 }],
+    shipment_lots: [{ shipment_id: 'S1', production_lot_id: 'L1',
+      lot_partial_id: null, kg_dried_shipped: 500,
+      shipments: { shipment_code: 'DSP-1', shipment_date: '2026-12-10',
+        status: 'confirmed' } }],
+  }));
+  assert.equal(r.body.lots.length, 0,
+    'sigue en estado Ready, pero no queda un kg: no es bodega');
+  assert.equal(r.body.counts.en_bodega.kg_seco, 0);
+});
+
+test('un borrador aparta el saldo pero el bache sigue visible', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, kg_dried_output: 500 }],
+    shipment_lots: [{ shipment_id: 'S1', production_lot_id: 'L1',
+      lot_partial_id: null, kg_dried_shipped: 500,
+      shipments: { shipment_code: 'DSP-1', shipment_date: '2026-12-10',
+        status: 'draft' } }],
+  }));
+  const b = r.body.lots.find((x) => x.bache === '26-476');
+  assert.ok(b, 'un borrador no saca el cafe de la bodega');
+  assert.equal(b.kg_apartado, 500);
+  assert.equal(b.kg_salido, 0);
+  assert.equal(b.kg_en_bodega, 0, 'apartado, no disponible para otro despacho');
+});
