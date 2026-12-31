@@ -7,6 +7,7 @@ import { fmtKg, fmtDate } from '../ui/format.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { toast } from '../ui/toast.js';
+import { downloadCsv } from '../ui/csv.js';
 import { currentQuery, updateHashQuery } from '../router.js';
 
 const RANGES = [
@@ -746,30 +747,8 @@ function metaInline(label, value) {
 }
 
 // ─── CSV export ─────────────────────────────────────────────────────
-function csvFromTable(headers, rows, basename) {
-  try {
-    const escape = (v) => {
-      if (v == null) return '';
-      const s = String(v);
-      if (/[",\n;]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
-      return s;
-    };
-    const lines = [headers.map(escape).join(',')];
-    for (const r of rows) lines.push(r.map(escape).join(','));
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const ts = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `${basename}-${ts}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  } catch (e) {
-    toast('No se pudo exportar el CSV: ' + e.message, 'error');
-  }
-}
+// csvFromTable vive en ui/csv.js: lo usa tambien el inventario.
+const csvFromTable = (headers, rows, basename) => downloadCsv(headers, rows, basename);
 
 // ─── Helpers ────────────────────────────────────────────────────────
 function emptyText(t) {
