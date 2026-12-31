@@ -857,3 +857,44 @@ test('admin-inventario · el boton de CSV descarga de verdad', async () => {
   assert.equal(btn.disabled, false, 'el boton no puede quedar bloqueado');
   assert.match(node.textContent || '', /Descargado:/);
 });
+
+// El campo de kg de la materia, tecleado digito por digito.
+//
+// El sync corre en cada tecla. Mirar solo si el campo esta vacio lo
+// rompia: al teclear "85", el "8" lo llenaba y el "5" ya no
+// actualizaba. Dejo 36 baches con la materia en 1-9 kg contra lotes de
+// 18 a 630, y su costo salio ~46 veces por debajo. Ninguna prueba lo
+// vio porque el smoke solo renderiza: nunca teclea.
+test('_lot-form · los kg de la materia siguen al peso tecleado', async () => {
+  const d = await openForm({
+    refs: [{ id: 'r1', name: 'Ref Uno', process_type: 'Natural' }],
+    varieties: [{ id: 'v1', name: 'Caturra' }],
+    origin: { pools: [], receptions: [] },
+    onCreated: () => {},
+  });
+
+  const inputs = [...d.querySelectorAll('input[type="number"]')];
+  const origin = inputs.find((i) => /consumid/i.test(i.placeholder || ''));
+  assert.ok(origin, 'deberia existir el campo de kg de la materia');
+  // El de kg del bache no lleva placeholder: es el primer number
+  // sin uno, antes del de la materia.
+  const kg = inputs.find((i) => i !== origin && !(i.placeholder || '').trim());
+  assert.ok(kg, 'deberia existir el campo de kg del bache');
+
+  // Teclear "85" como lo hace una persona: un digito a la vez.
+  kg.value = '';
+  for (const ch of '85') {
+    kg.value += ch;
+    kg.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  }
+  assert.equal(kg.value, '85');
+  assert.equal(origin.value, '85',
+    'la materia debe seguir al peso completo, no quedarse en el primer digito');
+
+  // Si el usuario lo edita a mano, el sync deja de pisarlo.
+  origin.value = '80';
+  origin.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  kg.value = '90';
+  kg.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.equal(origin.value, '80', 'lo que el usuario escribio manda');
+});

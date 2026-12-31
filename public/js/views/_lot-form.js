@@ -202,9 +202,20 @@ export function openLotFormModal(opts = {}) {
         class: 'ctrm-input mono',
       });
       // Por defecto consume lo mismo que pesó el bache: lo normal.
+      //
+      // El sync corre en CADA tecla de kgInput. Mirar solo si el campo
+      // está vacío lo rompía: al teclear "85", el "8" lo llenaba y el
+      // "5" ya no actualizaba, así que quedaba en 8. Eso dejó 36 baches
+      // con la materia declarada en 1-9 kg contra lotes de 18 a 630, y
+      // su costo salió ~46 veces por debajo. Hay que seguir si el
+      // usuario lo tocó, no si tiene algo escrito.
+      let originKgTouched = false;
+      if (originKgInput) {
+        originKgInput.addEventListener('input', () => { originKgTouched = true; });
+      }
       const syncOriginKg = () => {
-        if (!originKgInput) return;
-        if (originKgInput.value === '' && kgInput.value !== '') originKgInput.value = kgInput.value;
+        if (!originKgInput || originKgTouched) return;
+        originKgInput.value = kgInput.value;
       };
 
       // Prefermentación: horas ANTES de que arranque la fermentación
