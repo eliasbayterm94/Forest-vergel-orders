@@ -187,5 +187,6 @@ export const api = {
   monthlyMandatesSave:   (payload)  => request('POST', '/api/monthly-mandates-save', { body: payload }),
   retroCosting:          (payload)  => request('POST', '/api/retro-costing', { body: payload }),
   inventoryValue:        (query)   => request('GET',  '/api/inventory-value',         { query }),
+  lotsInventoryExport:   (query)   => request('GET',  '/api/lots-inventory-export',   { query }),
   lotCostsReport:        (query)   => request('GET',  '/api/lot-costs-report',        { query }),
 };

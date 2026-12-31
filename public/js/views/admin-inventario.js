@@ -19,6 +19,7 @@ import { fmtKg2, fmtDate } from '../ui/format.js';
 import { openModal } from '../ui/modal.js';
 import { toast } from '../ui/toast.js';
 import { withBusy } from '../ui/busy.js';
+import { downloadCsv } from '../ui/csv.js';
 
 const NF = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 const cop = (n) => (n == null ? '—' : `$ ${NF.format(Math.round(Number(n)))}`);
@@ -110,6 +111,7 @@ export async function adminInventarioView() {
               + 'Crea una versión en Configuración.' }),
 
     detailSection(data),
+    exportSection(),
     retroSection(),
   );
 
@@ -186,6 +188,53 @@ function retroSection() {
           + 'Los baches que salieron antes de que existiera el costeo — o cuando todavía no había '
           + 'tarifa — se quedan sin costo, y crear la tarifa ahora no los arregla.' }),
     btn,
+  ]);
+}
+
+/**
+ * Bajar el inventario como CSV, para contrastarlo contra un conteo
+ * fisico. Las columnas salen del endpoint, no de una lista escrita
+ * aqui: una columna nueva alla aparece sola y no se pierde en silencio.
+ */
+function exportSection() {
+  const hint = el('p', { class: 'text-[12px] text-ink-500' });
+  const shippedBox = el('input', { type: 'checkbox', class: 'ctrm-check' });
+  const btn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' },
+    ['Descargar CSV de baches']);
+
+  btn.addEventListener('click', () => withBusy(btn, async () => {
+    const q = shippedBox.checked ? { include_shipped: 'true' } : {};
+    const r = await api.lotsInventoryExport(q);
+    const rows = r.lots || [];
+    if (rows.length === 0) {
+      toast('No hay baches en proceso ni en bodega.', 'info');
+      return;
+    }
+    const headers = Object.keys(rows[0]);
+    downloadCsv(headers, rows.map((x) => headers.map((h) => x[h])),
+      'baches-inventario');
+    const c = r.counts || {};
+    const part = (k, label) => (c[k] && c[k].baches
+      ? `${c[k].baches} ${label} (${fmtKg2(c[k].kg_seco)} kg secos)` : null);
+    hint.textContent = 'Descargado: '
+      + [part('en_proceso', 'en proceso'), part('en_bodega', 'en bodega'),
+         shippedBox.checked ? part('despachado', 'despachados') : null]
+        .filter(Boolean).join(' · ')
+      + `. ${rows.length} filas en total, contando parciales.`;
+  }));
+
+  return el('section', { class: 'ctrm-card ctrm-card-pad mt-3 space-y-2' }, [
+    el('p', { class: 'eyebrow text-[10px]', text: 'Exportar para conciliar' }),
+    el('p', { class: 'text-[12px] text-ink-500',
+      text: 'Todos los baches en proceso y en bodega, uno por fila, con sus kg de '
+          + 'entrada, secos y verdes. Para contrastar contra un conteo físico de fin '
+          + 'de año. Los parciales (A, B, C) salen como filas aparte marcadas en la '
+          + 'columna «tipo»: sus kg ya están dentro de los del bache padre, así que '
+          + 'sumar todo sin mirar esa columna duplica el inventario.' }),
+    el('label', { class: 'flex items-center gap-2 text-[12px] text-ink-600' },
+      [shippedBox, el('span', { text: 'Incluir también los ya despachados' })]),
+    btn,
+    hint,
   ]);
 }
 
