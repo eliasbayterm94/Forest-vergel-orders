@@ -246,3 +246,27 @@ test('un borrador aparta el saldo pero el bache sigue visible', async () => {
   assert.equal(b.kg_salido, 0);
   assert.equal(b.kg_en_bodega, 0, 'apartado, no disponible para otro despacho');
 });
+
+test('un despacho hecho via PARCIAL tambien descuenta del saldo', async () => {
+  // Sin el embed shipment_lots en la consulta de lot_partials,
+  // sumShippedFromPartials no ve nada y el bache sale con saldo que
+  // ya no tiene. Es el mismo error de fondo que kg_dried_output:
+  // reportar como inventario cafe que ya salio.
+  const r = await call(db({
+    production_lots: [{ ...LOT, kg_dried_output: 500 }],
+    lot_partials: [
+      { production_lot_id: 'L1', parcial_letter: 'A', kg_dried: 300,
+        kg_green_yield: 180, factor_rendimiento: 1.67,
+        completed_at: '2026-11-18T10:00:00Z', rejected_at: null, notes: '',
+        shipment_lots: [{ kg_dried_shipped: 300, shipment_id: 'S1',
+          shipments: { status: 'confirmed' } }] },
+      { production_lot_id: 'L1', parcial_letter: 'B', kg_dried: 200,
+        kg_green_yield: 120, factor_rendimiento: 1.67,
+        completed_at: '2026-11-19T10:00:00Z', rejected_at: null, notes: '',
+        shipment_lots: [] },
+    ],
+  }));
+  const b = r.body.lots.find((x) => x.bache === '26-476');
+  assert.ok(b, 'le queda el parcial B');
+  assert.equal(b.kg_en_bodega, 200, '500 - 300 del parcial A ya despachado');
+});

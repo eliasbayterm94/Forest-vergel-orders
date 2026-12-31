@@ -130,7 +130,11 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
       const { data, error: e5 } = await sb
         .from('lot_partials')
         .select('production_lot_id, parcial_letter, kg_dried, kg_green_yield, '
-          + 'factor_rendimiento, completed_at, rejected_at, notes')
+          + 'factor_rendimiento, completed_at, rejected_at, notes, '
+          // Sin este embed, sumShippedFromPartials no ve nada y un
+          // despacho hecho via parciales (P1, P2) no se resta: el bache
+          // sale con saldo que ya no tiene.
+          + 'shipment_lots(kg_dried_shipped, shipment_id, shipments(status))')
         .in('production_lot_id', ids);
       if (e5) throw new Error(e5.message);
       for (const r of data || []) {
