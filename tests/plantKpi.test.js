@@ -1,0 +1,166 @@
+'use strict';
+
+// Los KPI de planta.
+//
+// Esto sustenta conversaciones de desempeño, así que cada regla del
+// documento está fijada: los umbrales no son rampas desde cero, la
+// rotación va al revés (menos es mejor) y la calidad pesa por kg.
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  cherryEquivalent, productionScore, rotationScore,
+  qualityScore, humidityPenalty, STAGE_WEIGHT,
+} = require('../netlify/functions/_lib/plantKpi');
+
+// ── Cereza equivalente ──────────────────────────────────────────
+test('despulpado cuenta x2 y seco x5', () => {
+  assert.equal(cherryEquivalent(100, 'cereza'), 100);
+  assert.equal(cherryEquivalent(100, 'despulpado'), 200);
+  assert.equal(cherryEquivalent(100, 'seco'), 500);
+});
+
+test('sin etapa asume cereza, que es lo normal', () => {
+  assert.equal(cherryEquivalent(100, null), 100);
+  assert.equal(cherryEquivalent(100, 'CEREZA'), 100, 'no depende de mayúsculas');
+});
+
+test('una etapa desconocida no infla el KPI', () => {
+  // Inventar un peso alto para algo que no reconozco regalaría
+  // cumplimiento. Cae al de cereza, que es el más conservador.
+  assert.equal(cherryEquivalent(100, 'lo-que-sea'), 100);
+});
+
+test('sin kg no suma', () => {
+  for (const x of [null, 0, -5, 'abc', undefined]) {
+    assert.equal(cherryEquivalent(x, 'seco'), 0);
+  }
+});
+
+// ── Producción: 90 % es un UMBRAL, no una rampa ─────────────────
+test('por debajo del 90 % el cumplimiento es CERO', () => {
+  assert.equal(productionScore(89_000, 100_000).cumple, 0,
+    '89 % no paga el 89 %: no paga nada');
+  assert.equal(productionScore(0, 100_000).cumple, 0);
+});
+
+test('del 90 al 100 paga proporcional, y de ahí arriba tope 100', () => {
+  assert.equal(productionScore(90_000, 100_000).cumple, 90);
+  assert.equal(productionScore(96_000, 100_000).cumple, 96);
+  assert.equal(productionScore(100_000, 100_000).cumple, 100);
+  assert.equal(productionScore(150_000, 100_000).cumple, 100, 'no pasa de 100');
+});
+
+test('sin meta no inventa cumplimiento', () => {
+  assert.equal(productionScore(50_000, 0).cumple, null);
+});
+
+// ── Rotación: MENOS es mejor ────────────────────────────────────
+test('llegar por debajo de la meta es 100 %, no más', () => {
+  // 30 días con meta 35 es cumplir, no sobre-cumplir.
+  assert.equal(rotationScore(30, 35).cumple, 100);
+  assert.equal(rotationScore(35, 35).cumple, 100);
+});
+
+test('pasarse de 40 días es cero', () => {
+  assert.equal(rotationScore(40, 35).cumple, 0);
+  assert.equal(rotationScore(55, 35).cumple, 0);
+});
+
+test('entre la meta y los 40 baja en línea recta, con piso del 95 %', () => {
+  // 36 días: (40-36)/(40-35) = 80 % -> por debajo del 95, no paga.
+  const r36 = rotationScore(36, 35);
+  assert.equal(r36.pct, 80);
+  assert.equal(r36.cumple, 0, 'el umbral del 95 % aplica');
+  // 35,2 días: (40-35,2)/5 = 96 % -> sí paga.
+  const r352 = rotationScore(35.2, 35);
+  assert.equal(r352.pct, 96);
+  assert.equal(r352.cumple, 96);
+});
+
+test('sin lotes cerrados no hay rotación que medir', () => {
+  assert.equal(rotationScore(null, 35).cumple, null);
+  assert.equal(rotationScore(0, 35).cumple, null);
+});
+
+// ── Calidad: pesa por KG, no por bache ──────────────────────────
+const LOTES = [
+  { kg: 2000, score: 88 },   // grande y bueno
+  { kg: 20,   score: 95 },   // chiquito y excelente
+  { kg: 1000, score: 85 },   // grande y por debajo
+];
+
+test('el volumen manda, no el conteo de baches', () => {
+  const q = qualityScore(LOTES);
+  // 2 de 3 baches estan sobre 86, pero en kg son 2.020 de 3.020 = 66,89 %
+  const n1 = q.niveles.find((n) => n.nivel === 1);
+  assert.equal(n1.share, 66.89);
+  assert.equal(n1.cumple, false, 'Nivel 1 pide 80 % del volumen');
+});
+
+test('el Nivel 3 se cumple aunque el 1 no', () => {
+  // Los niveles son independientes: cada uno mira su propio umbral.
+  const q = qualityScore(LOTES);
+  assert.equal(q.niveles.find((n) => n.nivel === 3).cumple, true,  // 66,89 % ≥ 20 %
+    '≥88 pts son 2.020 kg = 66,89 %, y Nivel 3 pide 20 %');
+  assert.equal(q.niveles.find((n) => n.nivel === 1).cumple, false);
+});
+
+test('lo que nadie cató NO cuenta como reprobado', () => {
+  // "Malo" y "sin medir" son cosas distintas: meterlas juntas
+  // castigaria a la planta por algo que no hizo.
+  const q = qualityScore([...LOTES, { kg: 5000, score: null }]);
+  assert.equal(q.kg_con_puntaje, 3020, 'el sin puntaje queda fuera del denominador');
+  assert.equal(q.kg_sin_puntaje, 5000, 'pero se reporta, no se esconde');
+  assert.equal(q.niveles.find((n) => n.nivel === 1).share, 66.89,
+    'el porcentaje no cambia por agregar lotes sin catar');
+});
+
+test('sin ningún puntaje no inventa porcentajes', () => {
+  const q = qualityScore([{ kg: 100, score: null }]);
+  assert.equal(q.kg_con_puntaje, 0);
+  assert.equal(q.niveles[0].share, null);
+  assert.equal(q.niveles[0].cumple, false);
+});
+
+// ── Humedad: cada 2 % del volumen fuera = 1 punto ───────────────
+test('el castigo es 1 punto por cada 2 % del volumen fuera de rango', () => {
+  const p = humidityPenalty([
+    { kg: 900, humidity: 11 },    // dentro
+    { kg: 100, humidity: 13 },    // fuera por arriba
+  ]);
+  assert.equal(p.pct_fuera, 10);
+  assert.equal(p.castigo, 5, '10 % fuera = 5 puntos menos');
+});
+
+test('los bordes 10 y 12 están DENTRO del rango', () => {
+  const p = humidityPenalty([
+    { kg: 500, humidity: 10 },
+    { kg: 500, humidity: 12 },
+  ]);
+  assert.equal(p.castigo, 0);
+  const q = humidityPenalty([
+    { kg: 500, humidity: 9.9 },
+    { kg: 500, humidity: 12.1 },
+  ]);
+  assert.equal(q.pct_fuera, 100);
+});
+
+test('los lotes sin humedad medida no entran al cálculo', () => {
+  const p = humidityPenalty([
+    { kg: 900, humidity: 11 },
+    { kg: 100, humidity: 13 },
+    { kg: 9000, humidity: null },
+  ]);
+  assert.equal(p.kg_medidos, 1000, 'el sin dato no infla ni desinfla');
+  assert.equal(p.castigo, 5);
+});
+
+test('el castigo baja el puntaje efectivo de cada lote', () => {
+  // Un lote de 88 con 4 puntos de castigo ya no llega al Nivel 3.
+  const lotes = [{ kg: 1000, score: 88 }];
+  assert.equal(qualityScore(lotes).niveles.find((n) => n.nivel === 3).cumple, true);
+  assert.equal(
+    qualityScore(lotes, { humidityPenalty: 4 }).niveles.find((n) => n.nivel === 3).cumple,
+    false, '88 - 4 = 84, ya no alcanza los 88');
+});

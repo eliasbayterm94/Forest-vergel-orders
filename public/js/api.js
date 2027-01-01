@@ -189,5 +189,9 @@ export const api = {
   inventoryValue:        (query)   => request('GET',  '/api/inventory-value',         { query }),
   lotsInventoryExport:   (query)   => request('GET',  '/api/lots-inventory-export',   { query }),
   lotsRecost:            (payload) => request('POST', '/api/lots-recost',             { body: payload }),
+  kpiTargetsList:        (query)   => request('GET',  '/api/kpi-targets-list',        { query }),
+  kpiTargetsSave:        (payload) => request('POST', '/api/kpi-targets-save',        { body: payload }),
+  lotQualitySave:        (payload) => request('POST', '/api/lot-quality-save',        { body: payload }),
+  plantKpiReport:        (query)   => request('GET',  '/api/plant-kpi-report',        { query }),
   lotCostsReport:        (query)   => request('GET',  '/api/lot-costs-report',        { query }),
 };

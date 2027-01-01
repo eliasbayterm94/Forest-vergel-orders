@@ -45,6 +45,8 @@ if (dom.window.HTMLDialogElement
 // ── Canned fetch ───────────────────────────────────────────────────
 // Cada endpoint devuelve un shape minimo valido. Si un view necesita
 // algo distinto, lo detectamos cuando truene y agregamos el caso aqui.
+const ANIO_ACTUAL = new Date().getUTCFullYear();
+
 const CANNED = {
   '/api/orders-list':                { orders: [], today: '2026-05-09' },
   '/api/demand-orders-list':         { orders: [], today: '2026-05-09' },
@@ -109,10 +111,12 @@ const CANNED = {
     lots: [], unusable: [],
     message: 'Digita el costo por kg de cada mes para ver qué se costearía.',
   },
+  // El año NO va fijo: la vista muestra el año en curso, así que un
+  // fixture con 2026 caducaba el 1 de enero.
   '/api/monthly-closures-list': { closures: [
-    { year: 2026, month: 4, actual_mandate_cop: 140000000, absorbed_total_cop: 580000,
+    { year: ANIO_ACTUAL, month: 4, actual_mandate_cop: 140000000, absorbed_total_cop: 580000,
       mandate_difference_cop: 139420000 },
-    { year: 2026, month: 11, actual_mandate_cop: null, absorbed_total_cop: 930000,
+    { year: ANIO_ACTUAL, month: 11, actual_mandate_cop: null, absorbed_total_cop: 930000,
       mandate_difference_cop: null },
   ], ytd: null },
   '/api/lots-inventory-export': {
@@ -794,8 +798,8 @@ test('forest-costeo · carga el mandato de los doce meses', async () => {
   const text = node.textContent || '';
 
   assert.match(text, /Mandato por mes/);
-  for (const m of ['ene 2026', 'abr 2026', 'dic 2026']) {
-    assert.ok(text.includes(m), `falta el mes ${m}`);
+  for (const m of ['ene', 'abr', 'dic']) {
+    assert.ok(text.includes(`${m} ${ANIO_ACTUAL}`), `falta el mes ${m} ${ANIO_ACTUAL}`);
   }
   // Lo ya cargado viene puesto; lo que falta queda en blanco.
   const vals = [...node.querySelectorAll('input[type=number]')].map((i) => i.value);
