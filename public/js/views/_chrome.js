@@ -41,6 +41,7 @@ const FOREST_NAV = [
   { path: '/forest/demand',     label: 'Nuevo pedido', icon: 'plus' },
   { path: '/forest/external',   label: 'Externos',     icon: 'external' },
   { path: '/forest/costeo',     label: 'Costeo',       icon: 'chart' },
+  { path: '/kpi-planta',        label: 'KPI Planta',   icon: 'chart' },
   { path: '/forest/references', label: 'Referencias',  icon: 'book' },
   { path: '/reports',           label: 'Reportes',     icon: 'chart' },
 ];
@@ -56,12 +57,14 @@ const FINCA_NAV = [
   { path: '/finca/punto-final', label: 'Punto Final',     icon: 'box' },
   { path: '/finca/despachos', label: 'Despachos',         icon: 'truck' },
   { path: '/finca/analytics', label: 'Analytics',         icon: 'chart' },
+  { path: '/kpi-planta',      label: 'KPI Planta',        icon: 'chart' },
   { path: '/reports',         label: 'Reportes',          icon: 'chart' },
 ];
 
 const ADMIN_NAV = [
   { path: '/admin/dashboard', label: 'Dashboard',     icon: 'chart' },
   { path: '/admin/inventario', label: 'Inventario',   icon: 'chart' },
+  { path: '/kpi-planta',      label: 'KPI Planta',    icon: 'chart' },
   { path: '/admin/config',    label: 'Configuración', icon: 'book' },
 ];
 

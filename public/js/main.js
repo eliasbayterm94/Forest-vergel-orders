@@ -26,6 +26,7 @@ import { fincaTableroView }         from './views/finca-tablero.js';
 import { adminDashboardView }       from './views/admin-dashboard.js';
 import { adminConfigView }          from './views/admin-config.js';
 import { adminInventarioView }      from './views/admin-inventario.js';
+import { kpiPlantaView }            from './views/kpi-planta.js';
 import { orderDetailView }          from './views/order-detail.js';
 import { fincaAnalyticsView }       from './views/finca-analytics.js';
 
@@ -58,6 +59,7 @@ defineRoute('/finca/monitoreo',    { roles: FINCA_OR_ADMIN,  view: fincaMonitore
 defineRoute('/finca/planeacion',   { roles: FINCA_OR_ADMIN,  view: fincaPlaneacionView });
 defineRoute('/admin/dashboard',    { roles: ['admin'],       view: adminDashboardView });
 defineRoute('/admin/inventario',   { roles: ['admin'],       view: adminInventarioView });
+defineRoute('/kpi-planta',         { roles: ['admin','forest','finca'], view: kpiPlantaView });
 defineRoute('/admin/config',       { roles: ['admin'],       view: adminConfigView });
 
 // Detalle compartido de pedido (forest + finca + admin)
