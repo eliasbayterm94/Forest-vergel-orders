@@ -113,7 +113,25 @@ function qualityScore(lots, { humidityPenalty = 0 } = {}) {
     return { ...lv, kg, share, cumple: share >= lv.minShare };
   });
 
-  return { kg_con_puntaje: kgTotal, kg_sin_puntaje: kgSinScore, niveles };
+  // Las BANDAS son lo que la barra segmentada dibuja: cada bache cae
+  // en una sola, y juntas suman el volumen catado. Los niveles de
+  // arriba son acumulados (>= 86 incluye los de 88), asi que no
+  // sirven para una barra: sus partes se solaparian.
+  const CORTES = [
+    { clave: 'n3',    etiqueta: '>= 88',      min: 88,  max: null },
+    { clave: 'n2',    etiqueta: '87 - 87,9',  min: 87,  max: 88 },
+    { clave: 'n1',    etiqueta: '86 - 86,9',  min: 86,  max: 87 },
+    { clave: 'bajo',  etiqueta: 'bajo 86',    min: null, max: 86 },
+  ];
+  const bandas = CORTES.map((b) => {
+    const kg = r2(conScore.filter((l) => {
+      const s = num(l.score) - humidityPenalty;
+      return (b.min === null || s >= b.min) && (b.max === null || s < b.max);
+    }).reduce((s2, l) => s2 + (Number(l.kg) || 0), 0));
+    return { ...b, kg, share: kgTotal > 0 ? r2((kg / kgTotal) * 100) : null };
+  });
+
+  return { kg_con_puntaje: kgTotal, kg_sin_puntaje: kgSinScore, niveles, bandas };
 }
 
 /**

@@ -21,7 +21,7 @@ const ok        = (body, h)   => json(200, body, h);
 const created   = (body, h)   => json(201, body, h);
 const badReq    = (msg, code, extra) => json(400, { error: msg, code, ...(extra || {}) });
 const unauth    = (msg = 'Unauthorized') => json(401, { error: msg, code: 'UNAUTHORIZED' });
-const forbid    = (msg = 'Forbidden')    => json(403, { error: msg, code: 'FORBIDDEN' });
+const forbid    = (msg = 'Forbidden', code = 'FORBIDDEN') => json(403, { error: msg, code });
 const notFound  = (msg = 'Not found')    => json(404, { error: msg, code: 'NOT_FOUND' });
 const conflict  = (msg, code, extra)     => json(409, { error: msg, code, ...(extra || {}) });
 const serverErr = (msg = 'Server error', detail) => json(500, { error: msg, code: 'SERVER_ERROR', detail });

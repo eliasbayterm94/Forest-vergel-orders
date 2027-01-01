@@ -133,8 +133,52 @@ const CANNED = {
       { nivel: 2, minScore: 87, minShare: 60, etiqueta: 'Nivel 2', kg: 400, share: 40, cumple: false },
       { nivel: 3, minScore: 88, minShare: 20, etiqueta: 'Nivel 3', kg: 300, share: 30, cumple: true },
       { nivel: 4, minScore: 90, minShare: 10, etiqueta: 'Bono adicional', kg: 0, share: 0, cumple: false },
-    ], humedad: { pct_fuera: 4, kg_fuera: 40, kg_medidos: 1000, castigo: 2 } },
+    ], bandas: [
+      { clave: 'n3', etiqueta: '>= 88', kg: 300, share: 30 },
+      { clave: 'n2', etiqueta: '87 - 87,9', kg: 100, share: 10 },
+      { clave: 'n1', etiqueta: '86 - 86,9', kg: 500, share: 50 },
+      { clave: 'bajo', etiqueta: 'bajo 86', kg: 100, share: 10 },
+    ], humedad: { pct_fuera: 4, kg_fuera: 40, kg_medidos: 1000, kg_humedo: 40,
+                  kg_seco: 0, pct_humedo: 4, pct_seco: 0, castigo: 2 } },
+    bono: 40,
+    anio: {
+      bono_promedio: 44.8,
+      trimestres: [
+        { quarter: 1, bono: 60, produccion: { pct: 158.1, cumple: 100, kg_cereza_equivalente: 521818 },
+          rotacion: { pct: null, cumple: null, dias_promedio: null, baches: 0 }, calidad: { nivel: null } },
+        { quarter: 2, bono: 40, produccion: { pct: 83.6, cumple: 0, kg_cereza_equivalente: 702162 },
+          rotacion: { pct: 100, cumple: 100, dias_promedio: 27.1, baches: 95 }, calidad: { nivel: 1 } },
+        { quarter: 3, bono: 39.2, produccion: { pct: 59.3, cumple: 0, kg_cereza_equivalente: 587565 },
+          rotacion: { pct: 98, cumple: 98, dias_promedio: 30.2, baches: 88 }, calidad: { nivel: null } },
+        { quarter: 4, bono: 40, produccion: { pct: 79.2, cumple: 0, kg_cereza_equivalente: 667873 },
+          rotacion: { pct: 100, cumple: 100, dias_promedio: 29.5, baches: 86 }, calidad: { nivel: 1 } },
+      ],
+    },
+    baches: [
+      { id: 'l2', bache_code: '26-706', process_type: 'Honey', processing_stage: 'cereza',
+        start_date: '2026-10-05', ready_date: '2026-11-18', shipped_date: null, dias: null,
+        kg_cereza_equivalente: 7100, kg_dried_output: 1566, final_humidity: 10.2,
+        score: 88, banda: 'n3', status: 'Ready' },
+      { id: 'l1', bache_code: '26-704', process_type: 'Natural', processing_stage: 'cereza',
+        start_date: '2026-10-02', ready_date: '2026-11-18', shipped_date: '2026-12-01', dias: 60,
+        kg_cereza_equivalente: 12800, kg_dried_output: 3148, final_humidity: 10.8,
+        score: null, banda: null, status: 'Delivered' },
+    ],
   },
+  '/api/lot-quality-list': {
+    desde: '2026-10-01', hasta: '2026-12-31', rol: 'forest',
+    total: 2, sin_forest: 1, sin_finca: 2, kg_sin_forest: 1566,
+    baches: [
+      { id: 'l1', bache_code: '26-704', reference_name: 'Caturra', process_type: 'Natural',
+        processing_stage: 'cereza', kg_dried_output: 3148, final_humidity: 10.8,
+        ready_date: '2026-11-18', status: 'Ready',
+        finca: null, forest: { score: 87.75, cupped_on: '2026-11-20', notas: null } },
+      { id: 'l2', bache_code: '26-706', reference_name: 'Bourbon', process_type: 'Honey',
+        processing_stage: 'cereza', kg_dried_output: 1566, final_humidity: 10.2,
+        ready_date: '2026-11-18', status: 'Ready', finca: null, forest: null },
+    ],
+  },
+  '/api/lot-quality-bulk-save': { guardados: 2, creados: 2, actualizados: 0, fallidos: [], detalle: [] },
   '/api/lots-inventory-export': {
     lots: [
       { tipo: 'bache', parcial: '', bache: '26-476', etapa: 'en bodega',
@@ -976,36 +1020,159 @@ test('punto-final · encabezados y celdas quedan alineados', async () => {
 // Sustenta conversaciones de desempeño: si muestra "cumple" donde
 // el backend dijo cero, o esconde que un número vino cargado a
 // mano, el error no se nota hasta que alguien reclama.
-test('kpi-planta · muestra cumplimiento, y avisa lo cargado a mano', async () => {
+test('kpi-planta · el año y el trimestre se ven juntos', async () => {
   const mod = await import(viewUrl('kpi-planta.js'));
   const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
   await new Promise((r) => setTimeout(r, 0));
   const txt = node.textContent || '';
 
-  // Los tres indicadores, con su peso
+  // La franja del año: los cuatro trimestres con su bono.
+  for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) assert.match(txt, new RegExp(q));
+  assert.match(txt, /60%/, 'el bono de Q1');
+  assert.match(txt, /39%/, 'el de Q3, redondeado');
+  assert.match(txt, /45%/, 'el promedio del año');
+
+  // Los tres indicadores, con su peso.
   assert.match(txt, /Producción/);
-  assert.match(txt, /60 % del bono/);
   assert.match(txt, /Rotación/);
-  assert.match(txt, /40 % del bono/);
   assert.match(txt, /Calidad/);
 
-  // Producción al 79,2 % NO cumple: el 90 % es un umbral.
-  assert.match(txt, /79\.2%/);
-  assert.match(txt, /no cumple/);
+  // Producción al 79 % NO paga: el 90 % es un umbral, y va dibujado.
+  assert.match(txt, /79%/);
+  assert.match(txt, /0 pts/);
 
-  // Rotación al 100 % sí.
-  assert.match(txt, /29,5\s*días promedio/, 'los días en días, no en kg');
+  // Rotación en días, nunca en kg.
+  assert.match(txt, /29,5/);
   assert.ok(!/29,50 kg/.test(txt), 'los días NO llevan kg');
   assert.ok(!/kg kg/.test(txt), 'la unidad no se duplica');
-  assert.match(txt, /cumple 100%/);
 
-  // Y lo cargado a mano se ve, con su motivo.
-  assert.match(txt, /cargada a mano/);
-  assert.match(txt, /Producción real del mes/);
+  // Lo cargado a mano se ve.
+  assert.match(txt, /1 mes a mano/);
 
-  // Lo sin catar se reporta, no se esconde ni cuenta como reprobado.
-  assert.match(txt, /SIN catar/);
+  // Calidad EN KILOS, no solo en porcentaje: es lo que se negocia.
+  assert.match(txt, /Catado/);
+  assert.match(txt, /1\.000,00 kg/);
+  assert.match(txt, /sin catar/);
+});
 
-  // El castigo de humedad se dice en puntos.
-  assert.match(txt, /−2 puntos|-2 puntos/);
+test('kpi-planta · un campo que no vino es un guion, NUNCA un NaN', async () => {
+  // Intl.format(undefined) devuelve "NaN". En una pantalla que
+  // sustenta conversaciones de desempeño, un NaN se lee como dato
+  // roto y tumba la confianza en todo lo demás.
+  const prev = CANNED['/api/plant-kpi-report'];
+  CANNED['/api/plant-kpi-report'] = {
+    year: 2026, quarter: 4, desde: '2026-10-01', hasta: '2027-01-01',
+    meta: { kg_cherry_equivalent: 0, rotation_days: null, meses_con_meta: 0 },
+    produccion: { pct: null, cumple: null, razon: 'sin meta', kg_cereza_equivalente: 0,
+      meses_cargados_a_mano: [], baches: 0, peso: 60 },
+    rotacion: { pct: null, cumple: null, razon: 'sin lotes cerrados',
+      dias_promedio: null, baches: 0, sin_fecha: 0, peso: 40 },
+    calidad: { kg_con_puntaje: 0, kg_sin_puntaje: 0, niveles: [], bandas: [], humedad: {} },
+    // a proposito: sin `bono`, sin `anio`, sin `baches`
+  };
+  try {
+    const mod = await import(viewUrl('kpi-planta.js'));
+    const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.ok(!/NaN/.test(txt), 'ningún NaN en pantalla');
+    assert.ok(!/undefined/.test(txt), 'ningún undefined');
+    assert.match(txt, /—/, 'los vacíos se dicen con un guion');
+  } finally {
+    CANNED['/api/plant-kpi-report'] = prev;
+  }
+});
+
+test('kpi-planta · la tabla de detalle distingue sin catar de cero', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  // Los dos baches del detalle, ordenados por código.
+  assert.match(txt, /26-704/);
+  assert.match(txt, /26-706/);
+  const i704 = txt.indexOf('26-704'), i706 = txt.indexOf('26-706');
+  assert.ok(i704 < i706, 'ordenado por código, no por id');
+
+  // El que no tiene puntaje dice "sin catar", no 0,00.
+  assert.match(txt, /sin catar/);
+  assert.match(txt, /N3/, 'el de 88 puntos es Nivel 3');
+  assert.match(txt, /2 de 2 baches/);
+});
+
+
+
+// ── El tab de calidad: cargar puntajes por tandas ───────────────
+//
+// El laboratorio cata DECENAS de lotes por tanda. Una pantalla de a
+// uno es el motivo por el que dos años de cataciones vivieron en un
+// Excel y no en el sistema.
+
+test('calidad · una fila por bache, con casilla para escribir', async () => {
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  assert.match(txt, /26-704/);
+  assert.match(txt, /26-706/);
+  // Cuántos faltan, y CUÁNTOS KILOS: "1 sin puntaje" no dice si son
+  // 200 kg o 20 toneladas.
+  assert.match(txt, /1 sin puntaje de Forest/);
+  assert.match(txt, /1\.566,00 kg/);
+
+  // Una casilla por bache para la columna que este perfil SÍ puede
+  // escribir.
+  const inputs = node.querySelectorAll('input[type="number"]');
+  assert.equal(inputs.length, 2, 'una por bache, solo la de Forest');
+});
+
+test('calidad · forest NO ve casilla para escribir el puntaje de finca', async () => {
+  // El guardia real está en el servidor; esto evita ofrecer lo que
+  // va a rechazar.
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const etiquetas = [...node.querySelectorAll('input[type="number"]')]
+    .map((i) => i.getAttribute('aria-label') || '');
+  assert.ok(etiquetas.every((e) => e.includes('forest')), 'solo casillas de forest');
+  assert.ok(!etiquetas.some((e) => e.includes('finca')), 'ninguna de finca');
+});
+
+test('calidad · el botón cuenta lo escrito, y arranca apagado', async () => {
+  // Sin la cuenta, con 40 filas no se sabe si se escribió en 12 o en
+  // 13, y el botón de guardar es irreversible en el sentido de que
+  // sobreescribe puntajes anteriores.
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const btn = [...node.querySelectorAll('button')].find((b) => /Guardar/.test(b.textContent));
+  assert.ok(btn, 'hay botón de guardar');
+  assert.equal(btn.disabled, true, 'apagado mientras no haya nada escrito');
+
+  const input = node.querySelector('input[type="number"]');
+  input.value = '87.5';
+  input.dispatchEvent(new input.ownerDocument.defaultView.Event('input', { bubbles: true }));
+  assert.equal(btn.disabled, false);
+  assert.match(btn.textContent, /1 puntaje/);
+
+  // Y borrarlo lo vuelve a apagar: una casilla vacía no es un cero.
+  input.value = '';
+  input.dispatchEvent(new input.ownerDocument.defaultView.Event('input', { bubbles: true }));
+  assert.equal(btn.disabled, true);
+});
+
+test('calidad · una sola fecha para toda la tanda', async () => {
+  // El laboratorio cata por tanda, en un día. Una fecha por fila
+  // serían cuarenta selectores para escribir cuarenta veces lo
+  // mismo, y cuarenta sitios donde equivocarse.
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const fechas = node.querySelectorAll('input[type="date"]');
+  // desde, hasta, y la de catación: una sola, no una por fila
+  assert.equal(fechas.length, 3);
+  const cat = fechas[2];
+  assert.ok(cat.getAttribute('max'), 'no deja catar en el futuro');
 });

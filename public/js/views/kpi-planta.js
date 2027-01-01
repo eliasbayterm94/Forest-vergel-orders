@@ -1,185 +1,488 @@
-// El tablero de KPI de planta, por trimestre.
+// El tablero de KPI de planta.
 //
 // Mide, no paga: el bono en plata se calcula fuera de este sistema.
 //
 // Tres indicadores con reglas distintas, y la pantalla tiene que
-// dejar clara cuál es cuál:
+// dejar clara cuál es cuál sin párrafos que nadie lee. Lo hace el
+// propio gráfico: el umbral que decide va dibujado en el medidor,
+// con su nombre.
 //   · Producción 60 % — se gana desde el 90 %, que es un UMBRAL.
 //     89 % no paga el 89 %: no paga nada.
 //   · Rotación   40 % — acá MENOS es mejor. Llegar a 30 días con
 //     meta 35 es cumplir, no sobre-cumplir.
-//   · Calidad         — % del VOLUMEN sobre cada umbral de puntaje.
+//   · Calidad         — % del VOLUMEN sobre cada umbral de puntaje,
+//     y también en kilos: "83 %" no se negocia, 22.045 kg sí.
+//
+// El año y el trimestre se ven juntos: la franja de arriba son los
+// cuatro trimestres y el clic cambia el detalle sin salir de la
+// vista.
 
 import { el, clear } from '../ui/el.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
-import { fmtKg2 } from '../ui/format.js';
-import { toast } from '../ui/toast.js';
+import { fmtKg2, fmtDate } from '../ui/format.js';
 import { withBusy } from '../ui/busy.js';
 
 const TRIMESTRES = [
-  { q: 1, label: 'Q1 · ene-mar' }, { q: 2, label: 'Q2 · abr-jun' },
-  { q: 3, label: 'Q3 · jul-sep' }, { q: 4, label: 'Q4 · oct-dic' },
+  { q: 1, sub: 'ene – mar' }, { q: 2, sub: 'abr – jun' },
+  { q: 3, sub: 'jul – sep' }, { q: 4, sub: 'oct – dic' },
 ];
 
-export async function kpiPlantaView({ session }) {
+// Los niveles son una escala ORDENADA, no categorías: una rampa de
+// un solo tono, de claro a oscuro. Validada para daltonismo.
+const BANDAS = {
+  n3:   { color: '#1b203d', texto: '#fff',     label: '≥ 88 pts · Nivel 3' },
+  n2:   { color: '#4a6b8a', texto: '#fff',     label: '87 – 87,9 · Nivel 2' },
+  n1:   { color: '#95b5ce', texto: '#2a2a28',  label: '86 – 86,9 · Nivel 1' },
+  bajo: { color: '#e8e8e2', texto: '#5a5a55',  label: 'bajo 86' },
+};
+
+const NUM2 = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+const NUM0 = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
+const KG2  = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Intl.format(undefined) devuelve "NaN", que en una pantalla de
+// desempeño se lee como un dato roto. Un campo que no vino es un
+// guion, no un NaN.
+function pct(v)  { return hay(v) ? `${NUM0.format(Number(v))}%` : '—'; }
+function num2(v) { return hay(v) ? NUM2.format(Number(v)) : '—'; }
+function kg2(v)  { return hay(v) ? KG2.format(Number(v)) : '—'; }
+function hay(v)  { return v !== null && v !== undefined && Number.isFinite(Number(v)); }
+
+export async function kpiPlantaView() {
   const now = new Date();
-  const yearInput = el('input', {
-    type: 'number', min: '2020', max: '2100',
-    value: String(now.getUTCFullYear()), class: 'ctrm-input mono w-24',
-  });
-  const qSelect = el('select', { class: 'ctrm-input w-40' },
-    TRIMESTRES.map((t) => el('option', { value: String(t.q) }, [t.label])));
-  qSelect.value = String(Math.floor(now.getUTCMonth() / 3) + 1);
+  const estado = {
+    year: now.getUTCFullYear(),
+    quarter: Math.floor(now.getUTCMonth() / 3) + 1,
+    process: null,
+    origin: null,
+    banda: null,           // filtra solo la tabla de detalle
+  };
 
   const panel = el('div', { class: 'space-y-3' });
-  const verBtn = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' }, ['Ver']);
+  const filtros = el('div', { class: 'flex flex-wrap items-end gap-4' });
+  let cargando = false;
 
   async function load() {
-    await withBusy(verBtn, 'Cargando…', async () => {
-      try {
-        const r = await api.plantKpiReport({
-          year: yearInput.value, quarter: qSelect.value,
-        });
-        clear(panel);
-        panel.append(...render(r));
-      } catch (e) {
-        clear(panel);
-        panel.append(el('p', { class: 'text-[12px] text-crit', text: e.message }));
-      }
-    });
+    if (cargando) return;
+    cargando = true;
+    panel.setAttribute('aria-busy', 'true');
+    try {
+      const r = await api.plantKpiReport({
+        year: String(estado.year),
+        ...(estado.quarter ? { quarter: String(estado.quarter) } : {}),
+        ...(estado.process ? { process: estado.process } : {}),
+        ...(estado.origin ? { origin: estado.origin } : {}),
+      });
+      clear(panel);
+      panel.append(...render(r, estado, load));
+    } catch (e) {
+      clear(panel);
+      panel.append(el('p', { class: 'text-[12px] text-crit', text: e.message }));
+    } finally {
+      cargando = false;
+      panel.removeAttribute('aria-busy');
+      pintarFiltros();
+    }
   }
-  verBtn.addEventListener('click', load);
+
+  // ── Los filtros, en una fila sobre todo ───────────────────────
+  function pintarFiltros() {
+    clear(filtros);
+    const anios = [estado.year - 1, estado.year, estado.year + 1];
+    filtros.append(
+      grupoChips('Año', anios.map((y) => ({ v: y, t: String(y) })),
+        estado.year, (v) => { estado.year = v; estado.banda = null; load(); }),
+      grupoChips('Periodo',
+        [{ v: null, t: 'Año' }, ...TRIMESTRES.map((t) => ({ v: t.q, t: `Q${t.q}` }))],
+        estado.quarter, (v) => { estado.quarter = v; estado.banda = null; load(); }, true),
+      grupoChips('Proceso',
+        [{ v: null, t: 'Todos' }, { v: 'Natural', t: 'Natural' },
+         { v: 'Honey', t: 'Honey' }, { v: 'Lavado', t: 'Lavado' }],
+        estado.process, (v) => { estado.process = v; estado.banda = null; load(); }),
+      grupoChips('Origen',
+        [{ v: null, t: 'Todos' }, { v: 'purchased', t: 'Comprado' }, { v: 'own', t: 'Propio' }],
+        estado.origin, (v) => { estado.origin = v; estado.banda = null; load(); }),
+    );
+  }
+
+  pintarFiltros();
   await load();
 
   return chrome(el('div', {}, [
-    pageTitle('KPI de planta', 'Producción, rotación y calidad del trimestre'),
-    el('section', { class: 'ctrm-card ctrm-card-pad space-y-2' }, [
-      el('div', { class: 'flex flex-wrap items-end gap-2' }, [
-        el('div', {}, [el('label', { class: 'ctrm-label', text: 'Año' }), yearInput]),
-        el('div', {}, [el('label', { class: 'ctrm-label', text: 'Trimestre' }), qSelect]),
-        verBtn,
-      ]),
-      el('p', { class: 'text-[11px] text-ink-500',
-        text: 'Mide el cumplimiento, no calcula el bono en plata.' }),
-    ]),
+    pageTitle('KPI de planta', 'Producción, rotación y calidad'),
+    filtros,
     panel,
-  ]), { session, active: '/kpi-planta' });
+  ]));
 }
 
-function render(r) {
+function grupoChips(titulo, opciones, activo, onPick, acento = false) {
+  return el('div', { class: 'flex flex-col gap-[5px]' }, [
+    el('span', { class: 'eyebrow', text: titulo }),
+    el('div', { class: 'flex gap-1' }, opciones.map((o) => {
+      const on = o.v === activo;
+      const b = el('button', {
+        type: 'button',
+        class: `ctrm-chip${on ? ' is-on' : ''}${on && acento && o.v !== null ? ' accent' : ''}`,
+        text: o.t,
+        'aria-pressed': on ? 'true' : 'false',
+      });
+      b.addEventListener('click', () => { if (!on) onPick(o.v); });
+      return b;
+    })),
+  ]);
+}
+
+function render(r, estado, reload) {
   const out = [];
-  const meta = r.meta || {};
-  const p = r.produccion || {};
-  const rot = r.rotacion || {};
-  const cal = r.calidad || {};
 
-  // ── Producción ──────────────────────────────────────────────
-  const manuales = p.meses_cargados_a_mano || [];
-  out.push(card('Producción', '60 % del bono', [
-    big(p.kg_cereza_equivalente, 'de cereza equivalente',
-        meta.kg_cherry_equivalent ? `meta ${fmtKg2(meta.kg_cherry_equivalent)}` : 'sin meta'),
-    verdict(p.pct, p.cumple, p.razon),
-    p.kg_calculado_de_baches != null && manuales.length > 0
-      ? el('p', { class: 'text-[11px] text-warn' }, [
-          el('strong', { text: '⚠ ' }),
-          `${manuales.length} mes(es) con cifra cargada a mano. `
-          + `Los baches del trimestre suman ${fmtKg2(p.kg_calculado_de_baches)}.`,
-        ])
-      : null,
-    ...manuales.map((m) => el('p', { class: 'text-[11px] text-ink-500',
-      text: `  mes ${m.mes}: ${fmtKg2(m.kg)} — ${m.motivo || 'sin motivo'}` })),
-    el('p', { class: 'text-[11px] text-ink-500',
-      text: `${p.baches || 0} bache(s) entraron a planta en el trimestre. `
-          + 'Despulpado cuenta ×2 y seco ×5.' }),
+  // ── La franja del año ───────────────────────────────────────
+  const strip = el('div', { class: 'ctrm-yearstrip' },
+    (r.anio?.trimestres || []).map((t) => {
+      const meta = TRIMESTRES.find((x) => x.q === t.quarter);
+      const cell = el('button', {
+        type: 'button',
+        class: `ctrm-qcell${estado.quarter === t.quarter ? ' is-on' : ''}`,
+        'aria-pressed': estado.quarter === t.quarter ? 'true' : 'false',
+      }, [
+        el('p', { class: 'q-name', text: `Q${t.quarter}` }),
+        el('p', { class: 'q-bono', text: pct(t.bono) }),
+        el('p', { class: 'q-sub', text: meta ? meta.sub : '' }),
+        el('div', { class: 'mt-[9px] space-y-[3px]' }, [
+          miniMeter('P', t.produccion.pct, t.produccion.cumple),
+          miniMeter('R', t.rotacion.pct, t.rotacion.cumple),
+        ]),
+      ]);
+      cell.addEventListener('click', () => {
+        estado.quarter = estado.quarter === t.quarter ? null : t.quarter;
+        estado.banda = null;
+        reload();
+      });
+      return cell;
+    }));
+  out.push(strip);
+  out.push(el('p', {
+    class: 'text-[10px] text-ink-300 mono mt-[5px]',
+    text: 'P producción · R rotación · verde paga, rojo no · clic cambia el detalle',
+  }));
+
+  if (r.filtrado) {
+    out.push(el('div', { class: 'ctrm-card ctrm-card-pad bg-warn-bg border-warn/30' }, [
+      el('p', { class: 'text-[11px] text-warn' }, [
+        el('strong', { text: 'Filtro puesto. ' }), r.filtrado.aviso,
+      ]),
+    ]));
+  }
+
+  // ── Héroe + los tres indicadores ────────────────────────────
+  const etiqueta = r.quarter ? `Bono Q${r.quarter}` : `Bono ${r.year}`;
+  const hero = el('div', { class: 'ctrm-hero' }, [
+    el('p', { class: 'h-lbl', text: etiqueta }),
+    el('p', { class: 'h-val', text: pct(r.bono) }),
+    el('p', { class: 'h-sub' }, [
+      'del año: ',
+      el('strong', { class: 'text-white', text: pct(r.anio?.bono_promedio) }),
+      ' promedio',
+    ]),
+    el('div', { class: 'mt-[14px] flex gap-[6px] flex-wrap' }, [
+      pastilla('producción', r.produccion.cumple),
+      pastilla('rotación', r.rotacion.cumple),
+    ]),
+  ]);
+
+  out.push(el('div', { class: 'grid gap-[10px] mt-[18px] md:grid-cols-[260px_1fr] items-stretch' }, [
+    hero,
+    el('div', { class: 'grid gap-[10px] sm:grid-cols-3' }, [
+      tarjetaProduccion(r), tarjetaRotacion(r), tarjetaCalidad(r),
+    ]),
   ]));
 
-  // ── Rotación ────────────────────────────────────────────────
-  out.push(card('Rotación', '40 % del bono', [
-    big(rot.dias_promedio, 'días promedio',
-        meta.rotation_days ? `meta ≤ ${meta.rotation_days} días` : 'sin meta', false),
-    verdict(rot.pct, rot.cumple, rot.razon),
-    el('p', { class: 'text-[11px] text-ink-500',
-      text: `${rot.baches || 0} bache(s) despachados. Del día que entra a planta `
-          + 'al primer despacho. Las mezclas no cuentan: heredan la fecha de sus componentes.' }),
-    (rot.sin_fecha || 0) > 0
-      ? el('p', { class: 'text-[11px] text-warn',
-          text: `${rot.sin_fecha} sin fecha de entrada, quedan fuera del promedio.` })
-      : null,
-  ]));
+  // ── Calidad en kilos ────────────────────────────────────────
+  out.push(...seccionCalidad(r, estado, reload));
 
-  // ── Calidad ─────────────────────────────────────────────────
-  const hum = cal.humedad || {};
-  out.push(card('Calidad', 'bono aparte', [
-    el('div', { class: 'grid grid-cols-[1fr_6rem_6rem_5rem] gap-2 text-[10px] uppercase tracking-eyebrow text-ink-500' },
-      [el('span', { text: 'Nivel' }), el('span', { class: 'text-right', text: 'Volumen' }),
-       el('span', { class: 'text-right', text: 'Pide' }), el('span', { text: '' })]),
-    ...(cal.niveles || []).map((n) => el('div',
-      { class: 'grid grid-cols-[1fr_6rem_6rem_5rem] gap-2 items-center py-1 border-t border-sand text-[12px]' }, [
-        el('span', { text: `${n.etiqueta} · ≥ ${n.minScore} pts` }),
-        el('span', { class: 'text-right font-mono',
-          text: n.share == null ? '—' : `${n.share}%` }),
-        el('span', { class: 'text-right font-mono text-ink-500', text: `${n.minShare}%` }),
-        el('span', { class: n.cumple ? 'text-ok font-semibold' : 'text-ink-300',
-          text: n.cumple ? '✓' : '—' }),
-      ])),
-    el('p', { class: 'text-[11px] text-ink-500 pt-1',
-      text: `${fmtKg2(cal.kg_con_puntaje || 0)} con puntaje de Forest.` }),
-    (cal.kg_sin_puntaje || 0) > 0
-      ? el('p', { class: 'text-[11px] text-warn',
-          text: `${fmtKg2(cal.kg_sin_puntaje)} SIN catar. No cuentan como reprobados, `
-              + 'pero tampoco suman: hay que catarlos.' })
-      : null,
-    hum.castigo > 0
-      ? el('p', { class: 'text-[11px] text-crit',
-          text: `Humedad: ${hum.pct_fuera}% del volumen fuera de 10-12% `
-              + `→ −${hum.castigo} puntos al cierre del trimestre.` })
-      : el('p', { class: 'text-[11px] text-ink-500',
-          text: hum.kg_medidos ? 'Humedad: todo dentro de 10-12%.' : 'Humedad: sin datos.' }),
-  ]));
+  // ── El detalle ──────────────────────────────────────────────
+  out.push(...seccionDetalle(r, estado, reload));
 
   return out;
 }
 
-function card(titulo, peso, children) {
-  return el('section', { class: 'ctrm-card ctrm-card-pad mt-3 space-y-2' }, [
-    el('div', { class: 'flex items-baseline justify-between' }, [
-      el('p', { class: 'eyebrow text-[10px]', text: titulo }),
-      el('span', { class: 'text-[10px] text-ink-500', text: peso }),
-    ]),
-    ...children.filter(Boolean),
-  ]);
-}
-
-/**
- * La cifra grande.
- *
- * `esKg` importa: fmtKg2 ya trae la unidad pegada, asi que usarlo
- * para DIAS imprimia "29,50 kg" y para kg imprimia "kg kg". Los dos
- * se leen mal y el primero ademas miente.
- */
-function big(valor, unidad, meta, esKg = true) {
-  const txt = valor == null ? '—'
-    : (esKg ? fmtKg2(valor) : NUM2.format(Number(valor)));
-  return el('div', { class: 'flex items-baseline gap-2 flex-wrap' }, [
-    el('span', { class: 'text-2xl font-semibold text-navy mono', text: txt }),
-    el('span', { class: 'text-[12px] text-ink-500', text: unidad }),
-    el('span', { class: 'text-[11px] text-ink-300', text: `· ${meta}` }),
-  ]);
-}
-
-const NUM2 = new Intl.NumberFormat('es-CO',
-  { minimumFractionDigits: 1, maximumFractionDigits: 2 });
-
-/** El veredicto, con el color que corresponde. */
-function verdict(pct, cumple, razon) {
-  if (cumple == null) {
-    return el('p', { class: 'text-[12px] text-ink-300', text: razon || 'sin datos' });
+function pastilla(nombre, cumple) {
+  if (cumple === null) {
+    return el('span', { class: 'ctrm-pill', style: 'background:rgba(255,255,255,.12);color:rgba(255,255,255,.75)',
+      text: `${nombre} sin dato` });
   }
-  const ok = cumple > 0;
-  return el('p', { class: `text-[13px] ${ok ? 'text-ok' : 'text-crit'} font-semibold` }, [
-    `${pct == null ? '—' : pct}% `,
-    el('span', { class: 'font-normal text-ink-500',
-      text: ok ? `→ cumple ${cumple}% · ${razon}` : `→ no cumple · ${razon}` }),
+  return cumple > 0
+    ? el('span', { class: 'ctrm-pill dark', text: `${nombre} paga` })
+    : el('span', { class: 'ctrm-pill', style: 'background:rgba(255,255,255,.12);color:rgba(255,255,255,.75)',
+        text: `${nombre} no` });
+}
+
+function tarjeta(titulo, peso, hijos) {
+  return el('div', { class: 'stat-card flex flex-col' }, [
+    el('div', { class: 'flex justify-between items-baseline gap-2' }, [
+      el('span', { class: 'eyebrow', text: titulo }),
+      el('span', { class: 'ctrm-pill muted', text: peso }),
+    ]),
+    ...hijos,
   ]);
+}
+
+function valorGrande(texto, unidad, tono) {
+  return el('p', {
+    class: `font-display font-bold leading-none tracking-loose mt-2 mb-[2px] text-[30px] ${tono || 'text-navy'}`,
+  }, [texto, unidad ? el('span', { class: 'text-[17px]', text: unidad }) : null].filter(Boolean));
+}
+
+function meter(valor, tono, limite) {
+  const ancho = hay(valor) ? Math.max(0, Math.min(100, Number(valor))) : 0;
+  const m = el('div', {
+    class: `ctrm-meter m-${tono}${limite ? ' has-limit' : ''} mt-[9px]`,
+    role: 'img',
+    'aria-label': hay(valor) ? `${NUM0.format(valor)} por ciento` : 'sin dato',
+  }, [
+    el('div', { class: `fill${ancho >= 100 ? ' is-full' : ''}`, style: `width:${ancho}%` }),
+  ]);
+  if (limite) {
+    m.append(el('span', { class: 'limit', 'data-l': limite.texto, style: `left:${limite.en}%` }));
+  }
+  return m;
+}
+
+function miniMeter(letra, valor, cumple) {
+  return el('div', { class: 'q-row' }, [
+    el('span', { class: 'lbl', text: letra }),
+    meter(valor, tonoDe(valor, cumple)),
+  ]);
+}
+
+/** El color del medidor: lo decide si PAGA, no qué tan lleno está. */
+function tonoDe(valor, cumple) {
+  if (!hay(valor) || !hay(cumple)) return 'none';
+  return Number(cumple) > 0 ? 'ok' : 'crit';
+}
+
+function tarjetaProduccion(r) {
+  const p = r.produccion;
+  const aMano = (p.meses_cargados_a_mano || []).length;
+  return tarjeta('Producción', '60%', [
+    valorGrande(hay(p.pct) ? NUM0.format(p.pct) : '—', hay(p.pct) ? '%' : '',
+      !hay(p.pct) ? '' : (p.cumple > 0 ? 'text-ok' : 'text-crit')),
+    el('p', { class: 'text-[11px] text-ink-500',
+      text: `${kg2(p.kg_cereza_equivalente)} de ${kg2(r.meta.kg_cherry_equivalent)} kg eq.` }),
+    meter(p.pct, tonoDe(p.pct, p.cumple), { en: 90, texto: '90% paga' }),
+    el('div', { class: 'flex justify-between mono text-[10px] text-ink-300 mt-[7px]' }, [
+      el('span', { text: aMano > 0 ? `${aMano} ${aMano === 1 ? 'mes' : 'meses'} a mano` : 'de la meta' }),
+      puntos(p.cumple),
+    ]),
+  ]);
+}
+
+function tarjetaRotacion(r) {
+  const x = r.rotacion;
+  return tarjeta('Rotación', '40%', [
+    valorGrande(num2(x.dias_promedio), hay(x.dias_promedio) ? ' d' : '',
+      !hay(x.dias_promedio) ? '' : (x.cumple > 0 ? 'text-ok' : 'text-crit')),
+    el('p', { class: 'text-[11px] text-ink-500',
+      text: hay(r.meta.rotation_days)
+        ? `meta ${NUM0.format(r.meta.rotation_days)} d · ${x.baches} baches`
+        : `${x.baches} baches · sin meta` }),
+    meter(x.pct, tonoDe(x.pct, x.cumple)),
+    el('div', { class: 'flex justify-between mono text-[10px] text-ink-300 mt-[7px]' }, [
+      el('span', { text: x.sin_fecha > 0 ? `${x.sin_fecha} sin fecha` : (x.razon || '') }),
+      puntos(x.cumple),
+    ]),
+  ]);
+}
+
+function tarjetaCalidad(r) {
+  const c = r.calidad;
+  const alcanzado = [...(c.niveles || [])].reverse().find((n) => n.cumple) || null;
+  const n1 = (c.niveles || []).find((n) => n.nivel === 1);
+  return tarjeta('Calidad', 'nivel', [
+    valorGrande(alcanzado ? alcanzado.etiqueta : (c.kg_con_puntaje > 0 ? 'ninguno' : '—'), '',
+      alcanzado ? 'text-navy' : 'text-ink-300'),
+    el('p', { class: 'text-[11px] text-ink-500',
+      text: n1 && hay(n1.share)
+        ? `${NUM0.format(n1.share)}% del volumen ≥ 86 pts`
+        : 'sin volumen catado' }),
+    meter(n1 ? n1.share : null, n1 && n1.cumple ? 'ok' : (n1 ? 'crit' : 'none'),
+      { en: 80, texto: '80% N1' }),
+    el('div', { class: 'flex justify-between mono text-[10px] text-ink-300 mt-[7px]' }, [
+      el('span', { text: 'del volumen catado' }),
+      alcanzado
+        ? el('span', { class: 'ctrm-pill ok px-[6px] py-[1px]', text: 'alcanzado' })
+        : el('span', { class: 'ctrm-pill muted px-[6px] py-[1px]', text: '—' }),
+    ]),
+  ]);
+}
+
+function puntos(cumple) {
+  if (!hay(cumple)) return el('span', { class: 'ctrm-pill muted px-[6px] py-[1px]', text: 'sin dato' });
+  const tono = cumple >= 95 ? 'ok' : (cumple > 0 ? 'warn' : 'crit');
+  return el('span', { class: `ctrm-pill ${tono} px-[6px] py-[1px]`, text: `${NUM0.format(cumple)} pts` });
+}
+
+// ── Calidad, en kilos ─────────────────────────────────────────
+function seccionCalidad(r, estado, reload) {
+  const c = r.calidad;
+  const bandas = (c.bandas || []).filter((b) => b.kg > 0);
+  const total = c.kg_con_puntaje || 0;
+
+  const barra = el('div', { class: 'ctrm-segbar' }, bandas.map((b) => {
+    const d = BANDAS[b.clave] || BANDAS.bajo;
+    const seg = el('button', {
+      type: 'button',
+      class: 'seg',
+      style: `width:${b.share}%;background:${d.color};color:${d.texto}`,
+      title: `${d.label} · ${fmtKg2(b.kg)} · ${pct(b.share)}`,
+      'aria-label': `${d.label}, ${fmtKg2(b.kg)}, ${num2(b.share)} por ciento`,
+      text: b.share >= 12 ? `${fmtKg2(b.kg)} · ${pct(b.share)}` : '',
+    });
+    seg.addEventListener('click', () => {
+      estado.banda = estado.banda === b.clave ? null : b.clave;
+      reload();
+    });
+    return seg;
+  }));
+
+  const leyenda = el('div', { class: 'ctrm-seg-legend' }, [
+    ...bandas.map((b) => el('span', {}, [
+      el('i', { style: `background:${(BANDAS[b.clave] || BANDAS.bajo).color}` }),
+      (BANDAS[b.clave] || BANDAS.bajo).label,
+    ])),
+    c.kg_sin_puntaje > 0
+      ? el('span', { class: 'text-ink-300', text: `sin catar: ${fmtKg2(c.kg_sin_puntaje)}, fuera del cálculo` })
+      : null,
+  ].filter(Boolean));
+
+  const catadoTotal = total + (c.kg_sin_puntaje || 0);
+  const resumen = el('div', { class: 'grid grid-cols-2 sm:grid-cols-4 gap-[10px] mt-[14px] pt-3 border-t border-ink-50' }, [
+    dato('Catado', fmtKg2(total)),
+    dato('Del total', catadoTotal > 0 ? `${NUM2.format((total / catadoTotal) * 100)}%` : '—'),
+    dato('Castigo humedad', num2(c.humedad?.castigo ?? 0),
+      (c.humedad?.castigo ?? 0) > 0 ? 'text-warn' : 'text-ok'),
+    dato('Café húmedo', (c.humedad?.kg_humedo ?? 0) > 0 ? fmtKg2(c.humedad.kg_humedo) : 'ninguno'),
+  ]);
+
+  return [
+    el('div', { class: 'flex justify-between items-baseline mt-[22px] mb-[9px]' }, [
+      el('p', { class: 'eyebrow', text: `Calidad ${r.quarter ? `Q${r.quarter}` : r.year} · en kilos` }),
+      total > 0
+        ? el('span', { class: 'ctrm-pill muted', text: 'clic en un bloque filtra la tabla' })
+        : null,
+    ].filter(Boolean)),
+    el('div', { class: 'ctrm-card ctrm-card-pad' },
+      total > 0
+        ? [barra, leyenda, resumen]
+        : [el('p', { class: 'text-[12px] text-ink-500',
+            text: 'Ningún bache de este periodo tiene puntaje de Forest todavía.' })]),
+  ];
+}
+
+function dato(titulo, valor, tono) {
+  return el('div', {}, [
+    el('p', { class: 'eyebrow', text: titulo }),
+    el('p', { class: `mono text-[15px] mt-[3px] ${tono || 'text-navy'}`, text: valor }),
+  ]);
+}
+
+// ── El detalle ────────────────────────────────────────────────
+function seccionDetalle(r, estado, reload) {
+  // El endpoint ya ordena, pero la tabla no depende de eso: una
+  // tabla que cambia de orden entre filtros es una tabla en la que
+  // no se puede seguir una fila con el dedo.
+  const todos = [...(r.baches || [])].sort((a, b) =>
+    String(a.bache_code).localeCompare(String(b.bache_code), 'es', { numeric: true }));
+  const filas = estado.banda
+    ? todos.filter((b) => (estado.banda === 'sin' ? b.banda === null : b.banda === estado.banda))
+    : todos;
+
+  const opciones = [
+    { v: null, t: 'Todos' }, { v: 'n3', t: '≥ 88' }, { v: 'n2', t: '87+' },
+    { v: 'n1', t: '86+' }, { v: 'bajo', t: 'bajo 86' }, { v: 'sin', t: 'sin catar' },
+  ];
+  const chips = el('div', { class: 'flex gap-1 flex-wrap' }, opciones.map((o) => {
+    const on = o.v === estado.banda;
+    const b = el('button', { type: 'button', class: `ctrm-chip${on ? ' is-on' : ''}`,
+      text: o.t, 'aria-pressed': on ? 'true' : 'false' });
+    b.addEventListener('click', () => { estado.banda = on ? null : o.v; reload(); });
+    return b;
+  }));
+
+  const head = ['Bache', 'Proceso', 'Entra', 'Seco', 'Despacho',
+                'kg eq.', 'kg seco', 'Días', 'Puntaje', 'Hum.', 'Nivel'];
+  const numCols = new Set([5, 6, 7, 8, 9]);
+
+  const tabla = el('table', { class: 'w-full border-collapse text-[11.5px]' }, [
+    el('thead', {}, [el('tr', {}, head.map((h, i) => el('th', {
+      class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${numCols.has(i) ? ' text-right' : ''}`,
+      text: h,
+    })))]),
+    el('tbody', {}, filas.length === 0
+      ? [el('tr', {}, [el('td', { colspan: String(head.length),
+          class: 'px-2 py-4 text-center text-ink-500 text-[12px]',
+          text: 'Ningún bache con ese filtro.' })])]
+      : filas.map((b) => el('tr', { class: 'hover:bg-[#fcfcfa]' }, [
+          td(b.bache_code, 'mono text-[10.5px] text-navy font-medium'),
+          td(b.process_type || '—'),
+          td(b.start_date ? fmtDate(b.start_date) : '—'),
+          td(b.ready_date ? fmtDate(b.ready_date) : '—'),
+          td(b.shipped_date ? fmtDate(b.shipped_date) : '—'),
+          tdNum(b.kg_cereza_equivalente),
+          tdNum(b.kg_dried_output),
+          tdNum(b.dias, 0),
+          tdNum(b.score),
+          tdNum(b.final_humidity),
+          el('td', { class: 'px-2 py-[7px] border-b border-ink-50' }, [pastillaBanda(b.banda)]),
+        ]))),
+    filas.length > 0 ? el('tfoot', {}, [el('tr', { class: 'bg-ink-50 font-semibold' }, [
+      el('td', { colspan: '5', class: 'eyebrow px-2 py-[7px]',
+        text: `Total ${filas.length} ${filas.length === 1 ? 'bache' : 'baches'}` }),
+      tdNum(suma(filas, 'kg_cereza_equivalente')),
+      tdNum(suma(filas, 'kg_dried_output')),
+      tdNum(promedio(filas, 'dias'), 0),
+      tdNum(promedio(filas, 'score')),
+      tdNum(promedio(filas, 'final_humidity')),
+      el('td', {}),
+    ])]) : null,
+  ].filter(Boolean));
+
+  return [
+    el('div', { class: 'flex justify-between items-baseline gap-3 flex-wrap mt-[22px] mb-[9px]' }, [
+      el('div', {}, [
+        el('p', { class: 'eyebrow', text: `Detalle · ${r.quarter ? `Q${r.quarter} ` : ''}${r.year}` }),
+        el('p', { class: 'text-[11px] text-ink-500 mt-[2px]',
+          text: `${filas.length} de ${todos.length} baches` }),
+      ]),
+      chips,
+    ]),
+    el('div', { class: 'ctrm-card overflow-x-auto' }, [tabla]),
+  ];
+}
+
+function td(texto, clase) {
+  return el('td', { class: `px-2 py-[7px] border-b border-ink-50 ${clase || ''}`, text: texto });
+}
+function tdNum(valor, dec = 2) {
+  // Un null NO es cero: "sin catar" y "sacó cero" son cosas
+  // distintas y llevan a decisiones distintas.
+  const t = valor === null || valor === undefined
+    ? '—'
+    : new Intl.NumberFormat('es-CO', { minimumFractionDigits: dec, maximumFractionDigits: dec })
+        .format(Number(valor));
+  return el('td', { class: 'px-2 py-[7px] border-b border-ink-50 text-right mono text-[10.5px] tabular-nums', text: t });
+}
+function pastillaBanda(clave) {
+  if (!clave) return el('span', { class: 'ctrm-pill muted', text: 'sin catar' });
+  const d = BANDAS[clave];
+  const corto = { n3: 'N3', n2: 'N2', n1: 'N1', bajo: '—' }[clave];
+  return el('span', { class: 'ctrm-pill', style: `background:${d.color};color:${d.texto}`, text: corto });
+}
+function suma(filas, campo) {
+  const v = filas.map((f) => f[campo]).filter((x) => x !== null && x !== undefined);
+  return v.length === 0 ? null : v.reduce((a, b) => a + Number(b), 0);
+}
+function promedio(filas, campo) {
+  const v = filas.map((f) => f[campo]).filter((x) => x !== null && x !== undefined);
+  return v.length === 0 ? null : v.reduce((a, b) => a + Number(b), 0) / v.length;
 }
