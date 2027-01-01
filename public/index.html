@@ -695,6 +695,86 @@
       @media (max-width:1023px){
         .app-content{ padding-bottom:80px; }   /* room for bottom-nav */
       }
+
+      /* ══ KPI de planta ══════════════════════════════════════════
+         Medidor, franja del año, chips de filtro y barra segmentada.
+         Viven acá y no en la vista porque son piezas de sistema: el
+         medidor lo va a querer cualquier pantalla que compare algo
+         contra una meta. */
+
+      /* Chips de filtro — más rápidos que un desplegable, y las
+         opciones se ven sin abrir nada. */
+      .ctrm-chip{ font-family:var(--mono); font-size:11px; padding:5px 11px; border-radius:999px;
+                  border:1px solid var(--sand); background:#fff; color:var(--ink-500);
+                  cursor:pointer; white-space:nowrap; transition:border-color .12s, background .12s; }
+      .ctrm-chip:hover{ border-color:var(--ink-200); }
+      .ctrm-chip:focus-visible{ outline:2px solid var(--navy); outline-offset:1px; }
+      .ctrm-chip.is-on{ background:var(--navy); color:#fff; border-color:var(--navy); }
+      .ctrm-chip.is-on.accent{ background:var(--yellow); color:var(--navy-dark); border-color:var(--yellow); }
+
+      /* Medidor — el relleno lleva la severidad y la pista es un paso
+         claro de la MISMA rampa, para que el estado se lea en toda la
+         barra y no solo en el trozo lleno. */
+      .ctrm-meter{ height:8px; border-radius:999px; position:relative; }
+      .ctrm-meter > .fill{ height:100%; border-radius:999px 0 0 999px; }
+      .ctrm-meter > .fill.is-full{ border-radius:999px; }
+      .ctrm-meter.m-ok{   background:var(--ok-bg); }   .ctrm-meter.m-ok   > .fill{ background:var(--ok); }
+      .ctrm-meter.m-warn{ background:var(--warn-bg); } .ctrm-meter.m-warn > .fill{ background:var(--warn); }
+      .ctrm-meter.m-crit{ background:var(--crit-bg); } .ctrm-meter.m-crit > .fill{ background:var(--crit); }
+      .ctrm-meter.m-none{ background:var(--sand); }    .ctrm-meter.m-none > .fill{ background:var(--ink-300); }
+      /* El umbral: una marca con su nombre. Sin el nombre, una línea
+         suelta no dice qué decide. */
+      .ctrm-meter > .limit{ position:absolute; top:-4px; bottom:-4px; width:2px;
+                            background:var(--ink-700); border-radius:1px; }
+      .ctrm-meter > .limit::after{ content:attr(data-l); position:absolute; top:14px; left:50%;
+                                   transform:translateX(-50%); font-family:var(--mono); font-size:9px;
+                                   color:var(--ink-500); white-space:nowrap; }
+      .ctrm-meter.has-limit{ margin-bottom:15px; }
+
+      /* Franja del año — los cuatro trimestres, clicables. */
+      .ctrm-yearstrip{ display:grid; grid-template-columns:repeat(4,1fr); gap:2px;
+                       background:var(--sand); border-radius:var(--radius); overflow:hidden; }
+      .ctrm-qcell{ background:#fff; padding:12px 14px; cursor:pointer; text-align:left;
+                   border:0; font:inherit; width:100%; transition:background .12s; }
+      .ctrm-qcell:hover{ background:#fcfcfa; }
+      .ctrm-qcell:focus-visible{ outline:2px solid var(--navy); outline-offset:-2px; }
+      .ctrm-qcell.is-on{ background:var(--navy); }
+      .ctrm-qcell.is-on .q-name, .ctrm-qcell.is-on .q-sub{ color:rgba(255,255,255,.62); }
+      .ctrm-qcell.is-on .q-bono{ color:var(--yellow); }
+      .ctrm-qcell .q-name{ font-family:var(--font-display); font-size:10px; font-weight:600;
+                           letter-spacing:var(--ls-eyebrow); color:var(--ink-500); text-transform:uppercase; }
+      .ctrm-qcell .q-bono{ font-family:var(--font-display); font-size:26px; font-weight:800;
+                           color:var(--navy); line-height:1.05; letter-spacing:-.01em; margin-top:3px; }
+      .ctrm-qcell .q-sub{ font-size:10px; color:var(--ink-500); margin-top:1px; }
+      .ctrm-qcell .q-row{ display:flex; align-items:center; gap:6px; margin-top:3px; }
+      .ctrm-qcell .q-row .lbl{ font-family:var(--mono); font-size:9px; color:var(--ink-300); width:12px; flex:none; }
+      .ctrm-qcell.is-on .q-row .lbl{ color:rgba(255,255,255,.45); }
+      .ctrm-qcell .q-row .ctrm-meter{ flex:1; height:5px; }
+      @media (max-width:720px){ .ctrm-yearstrip{ grid-template-columns:repeat(2,1fr); } }
+
+      /* Héroe — el número con el que arranca la conversación. */
+      .ctrm-hero{ background:var(--navy); border-radius:var(--radius); padding:18px 20px;
+                  position:relative; overflow:hidden; }
+      .ctrm-hero::before{ content:''; position:absolute; top:0; right:0; width:120px; height:120px;
+                          background:radial-gradient(circle at top right, rgba(231,226,68,.10), transparent 70%);
+                          pointer-events:none; }
+      .ctrm-hero .h-lbl{ font-family:var(--font-display); font-size:10px; font-weight:600;
+                         letter-spacing:var(--ls-eyebrow); color:rgba(255,255,255,.62); text-transform:uppercase; }
+      .ctrm-hero .h-val{ font-family:var(--font-display); font-size:52px; font-weight:800;
+                         color:var(--yellow); line-height:1; letter-spacing:-.02em; margin-top:6px; }
+      .ctrm-hero .h-sub{ font-size:11px; color:rgba(255,255,255,.62); margin-top:6px; }
+
+      /* Barra segmentada alta — un entero partido en bloques. Sin
+         línea de base, así que ningún extremo va cuadrado; 2px de
+         superficie separan los bloques, no un borde. */
+      .ctrm-segbar{ display:flex; height:28px; gap:2px; }
+      .ctrm-segbar > .seg{ border-radius:4px; display:flex; align-items:center; padding-left:8px;
+                           font-family:var(--mono); font-size:10px; font-weight:500;
+                           overflow:hidden; white-space:nowrap; cursor:pointer; }
+      .ctrm-segbar > .seg:focus-visible{ outline:2px solid var(--navy); outline-offset:2px; }
+      .ctrm-seg-legend{ display:flex; flex-wrap:wrap; gap:12px; font-size:10px; color:var(--ink-500); margin-top:8px; }
+      .ctrm-seg-legend i{ width:9px; height:9px; border-radius:2px; display:inline-block;
+                          margin-right:5px; vertical-align:-1px; }
     </style>
   </head>
   <body class="text-slate-800">

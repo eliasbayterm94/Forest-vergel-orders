@@ -180,3 +180,43 @@ test('el castigo baja el puntaje efectivo de cada lote', () => {
     qualityScore(lotes, { humidityPenalty: 4 }).niveles.find((n) => n.nivel === 3).cumple,
     false, '88 - 4 = 84, ya no alcanza los 88');
 });
+
+// ── Las bandas de la barra segmentada ───────────────────────────
+//
+// Los niveles son ACUMULADOS: >= 86 incluye a los de 88. Dibujar
+// una barra con ellos pintaria el mismo cafe tres veces. Las bandas
+// son excluyentes y suman el volumen catado.
+
+test('cada bache cae en UNA banda y juntas suman el catado', () => {
+  const lots = [
+    { kg: 100, score: 88.5 },   // n3
+    { kg: 200, score: 87.2 },   // n2
+    { kg: 300, score: 86.0 },   // n1  (el borde 86 es n1, no bajo)
+    { kg: 400, score: 85.9 },   // bajo
+    { kg: 900, score: null },   // fuera: no catado
+  ];
+  const q = qualityScore(lots);
+  const por = Object.fromEntries(q.bandas.map((b) => [b.clave, b.kg]));
+  assert.deepEqual(por, { n3: 100, n2: 200, n1: 300, bajo: 400 });
+  assert.equal(q.bandas.reduce((s, b) => s + b.kg, 0), q.kg_con_puntaje);
+  assert.equal(q.kg_sin_puntaje, 900, 'el sin catar se reporta aparte');
+});
+
+test('los bordes 87 y 88 suben de banda, no bajan', () => {
+  const q = qualityScore([
+    { kg: 10, score: 88 },    // n3, no n2
+    { kg: 20, score: 87 },    // n2, no n1
+  ]);
+  const por = Object.fromEntries(q.bandas.map((b) => [b.clave, b.kg]));
+  assert.equal(por.n3, 10);
+  assert.equal(por.n2, 20);
+  assert.equal(por.n1, 0);
+});
+
+test('el castigo de humedad mueve de banda, igual que a los niveles', () => {
+  // 88,5 con 1 punto de castigo cae a 87,5: deja de ser Nivel 3.
+  const q = qualityScore([{ kg: 100, score: 88.5 }], { humidityPenalty: 1 });
+  const por = Object.fromEntries(q.bandas.map((b) => [b.clave, b.kg]));
+  assert.equal(por.n3, 0);
+  assert.equal(por.n2, 100);
+});

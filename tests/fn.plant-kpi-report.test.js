@@ -225,3 +225,164 @@ test('sin override todo sigue saliendo de los baches', async () => {
   assert.equal(r.body.produccion.kg_calculado_de_baches, 1000);
   assert.deepEqual(r.body.produccion.meses_cargados_a_mano, []);
 });
+
+// ── La franja del año y el detalle ──────────────────────────────
+//
+// El tablero pinta los cuatro trimestres Y el detalle del elegido en
+// una sola pantalla. Pedirlo cuatro veces seria cuatro lecturas de
+// la base para un dato que ya esta en memoria.
+
+test('la respuesta trae SIEMPRE los cuatro trimestres', async () => {
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-001', start_date: '2027-02-10' },
+      { ...LOT, id: 'b', bache_code: '27-200', start_date: '2027-08-10', ready_date: '2027-09-01' },
+    ],
+  }));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.anio.trimestres.length, 4);
+  assert.deepEqual(r.body.anio.trimestres.map((t) => t.quarter), [1, 2, 3, 4]);
+  // Q1 vio el bache de febrero, Q3 el de agosto
+  assert.ok(r.body.anio.trimestres[0].produccion.kg_cereza_equivalente > 0);
+  assert.ok(r.body.anio.trimestres[2].produccion.kg_cereza_equivalente > 0);
+  assert.equal(r.body.anio.trimestres[1].produccion.kg_cereza_equivalente, 0);
+});
+
+test('sin quarter el periodo es el AÑO entero', async () => {
+  const seed = db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-001', start_date: '2027-02-10' },
+      { ...LOT, id: 'b', bache_code: '27-200', start_date: '2027-08-10', ready_date: '2027-09-01' },
+    ],
+  });
+  const anio = await call(seed, { year: '2027' });
+  assert.equal(anio.status, 200);
+  assert.equal(anio.body.quarter, null);
+  assert.equal(anio.body.desde, '2027-01-01');
+  assert.equal(anio.body.hasta, '2028-01-01');
+  // los dos baches, no uno
+  assert.equal(anio.body.produccion.baches, 2);
+});
+
+test('el detalle trae una fila por bache, con su banda', async () => {
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-002' },
+      { ...LOT, id: 'b', bache_code: '27-001' },
+    ],
+    lot_quality_scores: [
+      { id: 'q1', production_lot_id: 'a', source: 'forest', score: 88.5, lot_partial_id: null },
+      { id: 'q2', production_lot_id: 'b', source: 'forest', score: 85, lot_partial_id: null },
+    ],
+  }));
+  assert.equal(r.body.baches.length, 2);
+  // ordenado por codigo, no por id
+  assert.deepEqual(r.body.baches.map((b) => b.bache_code), ['27-001', '27-002']);
+  const porCodigo = Object.fromEntries(r.body.baches.map((b) => [b.bache_code, b]));
+  assert.equal(porCodigo['27-002'].banda, 'n3');
+  assert.equal(porCodigo['27-001'].banda, 'bajo');
+  assert.equal(porCodigo['27-002'].score, 88.5);
+});
+
+test('un bache sin catar sale en el detalle con banda nula, no cero', async () => {
+  // Un 0 en esa celda se lee como "lo cataron y saco cero". Son
+  // cosas distintas y llevan a decisiones distintas.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001' }],
+  }));
+  assert.equal(r.body.baches[0].score, null);
+  assert.equal(r.body.baches[0].banda, null);
+});
+
+test('el detalle incluye al despachado aunque no haya entrado en el trimestre', async () => {
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '26-900', start_date: '2026-11-01', ready_date: '2026-12-15' },
+    ],
+    shipment_lots: [
+      { id: 's1', production_lot_id: 'a',
+        shipments: { shipment_date: '2027-02-10', status: 'confirmed' } },
+    ],
+  }));
+  const codes = r.body.baches.map((b) => b.bache_code);
+  assert.ok(codes.includes('26-900'), 'el despacho lo trae al periodo');
+  assert.equal(r.body.baches[0].dias, 101);
+});
+
+// ── Los filtros ─────────────────────────────────────────────────
+
+test('el filtro de proceso recorta los baches', async () => {
+  const seed = db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-001', process_type: 'Natural' },
+      { ...LOT, id: 'b', bache_code: '27-002', process_type: 'Honey' },
+    ],
+  });
+  const todos = await call(seed, { year: '2027', quarter: '1' });
+  assert.equal(todos.body.produccion.baches, 2);
+  const honey = await call(seed, { year: '2027', quarter: '1', process: 'Honey' });
+  assert.equal(honey.body.produccion.baches, 1);
+  assert.equal(honey.body.baches[0].bache_code, '27-002');
+});
+
+test('con filtro puesto la respuesta AVISA que la meta no se recorta', async () => {
+  // Sin el aviso, un 40% filtrado por Honey se lee como que el bono
+  // no paga, cuando la meta es del total.
+  const sin = await call(db(), { year: '2027', quarter: '1' });
+  assert.equal(sin.body.filtrado, null);
+  const con = await call(db(), { year: '2027', quarter: '1', process: 'Honey' });
+  assert.ok(con.body.filtrado.aviso.includes('meta'));
+  assert.equal(con.body.filtrado.process, 'Honey');
+});
+
+test('origin solo acepta own o purchased', async () => {
+  assert.equal((await call(db(), { year: '2027', quarter: '1', origin: 'x' })).status, 400);
+  assert.equal((await call(db(), { year: '2027', quarter: '1', origin: 'own' })).status, 200);
+});
+
+test('un bache mixto cuenta como comprado, no como propio', async () => {
+  // Su costo lleva precio de compra: para el filtro lo que importa
+  // es si se pago cereza.
+  const seed = db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001' }],
+    lot_input_sources: [
+      { id: 'i1', production_lot_id: 'a', cost_basis: 'own' },
+      { id: 'i2', production_lot_id: 'a', cost_basis: 'purchase_pool' },
+    ],
+  });
+  assert.equal((await call(seed, { year: '2027', quarter: '1', origin: 'own' })).body.produccion.baches, 0);
+  assert.equal((await call(seed, { year: '2027', quarter: '1', origin: 'purchased' })).body.produccion.baches, 1);
+});
+
+// ── El bono ─────────────────────────────────────────────────────
+
+test('el bono pesa produccion 60 y rotacion 40, en PUNTOS', async () => {
+  const r = await call(db({
+    production_lots: [
+      // 300.000 kg eq contra meta de 300.000 -> 100 puntos
+      { ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 300000 },
+    ],
+  }));
+  assert.equal(r.body.produccion.cumple, 100);
+  assert.equal(r.body.rotacion.cumple, null, 'sin despachos no hay rotacion');
+  assert.equal(r.body.bono, 60, 'solo el peso de produccion');
+});
+
+test('el tramo proporcional paga proporcional, no el peso entero', async () => {
+  // 95% de la meta da 95 puntos, que son 57 de los 60 que pesa
+  // produccion. Tratar `cumple` como booleano pagaria los 60.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 285000 }],
+  }));
+  assert.equal(r.body.produccion.pct, 95);
+  assert.equal(r.body.produccion.cumple, 95);
+  assert.equal(r.body.bono, 57);
+});
+
+test('bajo el 90% no paga nada de produccion', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 260000 }],
+  }));
+  assert.equal(r.body.produccion.cumple, 0);
+  assert.equal(r.body.bono, 0);
+});
