@@ -119,6 +119,22 @@ const CANNED = {
     { year: ANIO_ACTUAL, month: 11, actual_mandate_cop: null, absorbed_total_cop: 930000,
       mandate_difference_cop: null },
   ], ytd: null },
+  '/api/plant-kpi-report': {
+    year: 2026, quarter: 4, desde: '2026-10-01', hasta: '2027-01-01',
+    meta: { kg_cherry_equivalent: 843000, rotation_days: 30, meses_con_meta: 3 },
+    produccion: { pct: 79.2, cumple: 0, razon: 'por debajo del 90 %',
+      kg_cereza_equivalente: 667873, kg_calculado_de_baches: 659450,
+      meses_cargados_a_mano: [{ mes: 10, kg: 232794, motivo: 'Producción real del mes' }],
+      baches: 61, peso: 60 },
+    rotacion: { pct: 100, cumple: 100, razon: 'dentro de la meta',
+      dias_promedio: 29.5, baches: 86, sin_fecha: 0, peso: 40 },
+    calidad: { kg_con_puntaje: 1000, kg_sin_puntaje: 500, niveles: [
+      { nivel: 1, minScore: 86, minShare: 80, etiqueta: 'Nivel 1', kg: 900, share: 90, cumple: true },
+      { nivel: 2, minScore: 87, minShare: 60, etiqueta: 'Nivel 2', kg: 400, share: 40, cumple: false },
+      { nivel: 3, minScore: 88, minShare: 20, etiqueta: 'Nivel 3', kg: 300, share: 30, cumple: true },
+      { nivel: 4, minScore: 90, minShare: 10, etiqueta: 'Bono adicional', kg: 0, share: 0, cumple: false },
+    ], humedad: { pct_fuera: 4, kg_fuera: 40, kg_medidos: 1000, castigo: 2 } },
+  },
   '/api/lots-inventory-export': {
     lots: [
       { tipo: 'bache', parcial: '', bache: '26-476', etapa: 'en bodega',
@@ -297,6 +313,7 @@ const VIEW_CASES = [
   { file: 'admin-dashboard.js',    fn: 'adminDashboardView',   session: SESSIONS.admin },
   { file: 'admin-config.js',       fn: 'adminConfigView',      session: SESSIONS.admin },
   { file: 'admin-inventario.js',   fn: 'adminInventarioView',  session: SESSIONS.admin },
+  { file: 'kpi-planta.js',         fn: 'kpiPlantaView',        session: SESSIONS.finca },
 ];
 
 for (const { file, fn, session } of VIEW_CASES) {
@@ -952,4 +969,43 @@ test('punto-final · encabezados y celdas quedan alineados', async () => {
   assert.equal(cells[0], 'Sel');
   assert.deepEqual(cells.slice(1), headers,
     'cada celda debe tener su encabezado, en el mismo orden');
+});
+
+// El tablero de KPI tiene que decir la verdad, no solo pintarse.
+//
+// Sustenta conversaciones de desempeño: si muestra "cumple" donde
+// el backend dijo cero, o esconde que un número vino cargado a
+// mano, el error no se nota hasta que alguien reclama.
+test('kpi-planta · muestra cumplimiento, y avisa lo cargado a mano', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  // Los tres indicadores, con su peso
+  assert.match(txt, /Producción/);
+  assert.match(txt, /60 % del bono/);
+  assert.match(txt, /Rotación/);
+  assert.match(txt, /40 % del bono/);
+  assert.match(txt, /Calidad/);
+
+  // Producción al 79,2 % NO cumple: el 90 % es un umbral.
+  assert.match(txt, /79\.2%/);
+  assert.match(txt, /no cumple/);
+
+  // Rotación al 100 % sí.
+  assert.match(txt, /29,5\s*días promedio/, 'los días en días, no en kg');
+  assert.ok(!/29,50 kg/.test(txt), 'los días NO llevan kg');
+  assert.ok(!/kg kg/.test(txt), 'la unidad no se duplica');
+  assert.match(txt, /cumple 100%/);
+
+  // Y lo cargado a mano se ve, con su motivo.
+  assert.match(txt, /cargada a mano/);
+  assert.match(txt, /Producción real del mes/);
+
+  // Lo sin catar se reporta, no se esconde ni cuenta como reprobado.
+  assert.match(txt, /SIN catar/);
+
+  // El castigo de humedad se dice en puntos.
+  assert.match(txt, /−2 puntos|-2 puntos/);
 });
