@@ -35,8 +35,12 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
     const sb = getSupabase();
 
     let query = sb.from('production_lots')
-      .select('id, bache_code, reference_name, process_type, processing_stage, '
-        + 'kg_dried_output, final_humidity, ready_date, status')
+      // production_lots guarda reference_ID; el nombre vive en
+      // coffee_references. Pedir reference_name devuelve un error de
+      // PostgREST, no una columna vacia.
+      .select('id, bache_code, reference_id, process_type, processing_stage, '
+        + 'kg_dried_output, final_humidity, ready_date, status, '
+        + 'coffee_references!left ( id, name )')
       .in('status', ['Ready', 'Delivered'])
       .eq('is_blend', false);
     if (from) query = query.gte('ready_date', from);
@@ -48,7 +52,7 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
     if (texto) {
       baches = baches.filter((l) =>
         String(l.bache_code || '').toLowerCase().includes(texto)
-        || String(l.reference_name || '').toLowerCase().includes(texto));
+        || String(nombreRef(l) || '').toLowerCase().includes(texto));
     }
 
     // Los puntajes que ya hay, de las dos fuentes.
@@ -75,7 +79,7 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
       return {
         id: l.id,
         bache_code: l.bache_code,
-        reference_name: l.reference_name || null,
+        reference_name: nombreRef(l),
         process_type: l.process_type || null,
         processing_stage: l.processing_stage || null,
         kg_dried_output: l.kg_dried_output === null || l.kg_dried_output === undefined
@@ -115,5 +119,10 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
     return serverErr(e);
   }
 });
+
+/** El nombre de la referencia, que viene embebido desde coffee_references. */
+function nombreRef(l) {
+  return (l && l.coffee_references && l.coffee_references.name) || null;
+}
 
 function round2(n) { return Math.round(Number(n) * 100) / 100; }

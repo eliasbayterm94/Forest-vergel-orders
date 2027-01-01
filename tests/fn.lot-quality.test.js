@@ -20,7 +20,11 @@ const HOY = new Date().toISOString().slice(0, 10);
 const LOT = {
   status: 'Ready', is_blend: false, lot_kind: 'main', process_type: 'Natural',
   processing_stage: 'cereza', kg_dried_output: 280, final_humidity: 11,
-  ready_date: '2026-11-18', reference_name: 'Caturra',
+  ready_date: '2026-11-18',
+  // production_lots guarda reference_ID; el nombre viene embebido
+  // desde coffee_references. El fake no resuelve embeds, asi que la
+  // fila se siembra ya embebida, como la devuelve PostgREST.
+  reference_id: 'r1', coffee_references: { id: 'r1', name: 'Caturra' },
 };
 
 function db(extra = {}) {

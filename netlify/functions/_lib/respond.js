@@ -24,7 +24,18 @@ const unauth    = (msg = 'Unauthorized') => json(401, { error: msg, code: 'UNAUT
 const forbid    = (msg = 'Forbidden', code = 'FORBIDDEN') => json(403, { error: msg, code });
 const notFound  = (msg = 'Not found')    => json(404, { error: msg, code: 'NOT_FOUND' });
 const conflict  = (msg, code, extra)     => json(409, { error: msg, code, ...(extra || {}) });
-const serverErr = (msg = 'Server error', detail) => json(500, { error: msg, code: 'SERVER_ERROR', detail });
+// Casi todo el repo llama serverErr(e) con el Error entero. Un Error
+// se serializa a {} en JSON, asi que el cliente recibia error:{} y
+// pintaba "[object Object]" en pantalla: el usuario ve un fallo sin
+// ninguna pista de que paso, y quien depura tampoco.
+const serverErr = (msg = 'Server error', detail) => {
+  const esError = msg && typeof msg === 'object' && typeof msg.message === 'string';
+  return json(500, {
+    error: esError ? msg.message : String(msg),
+    code: 'SERVER_ERROR',
+    detail: detail !== undefined ? detail : (esError && msg.code ? msg.code : undefined),
+  });
+};
 
 function methodNotAllowed(allowed = []) {
   return json(405, { error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' }, { Allow: allowed.join(', ') });
