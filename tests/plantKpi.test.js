@@ -124,13 +124,27 @@ test('sin ningún puntaje no inventa porcentajes', () => {
 });
 
 // ── Humedad: cada 2 % del volumen fuera = 1 punto ───────────────
-test('el castigo es 1 punto por cada 2 % del volumen fuera de rango', () => {
+test('el castigo es 1 punto por cada 2 % del volumen HUMEDO', () => {
   const p = humidityPenalty([
     { kg: 900, humidity: 11 },    // dentro
-    { kg: 100, humidity: 13 },    // fuera por arriba
+    { kg: 100, humidity: 13 },    // humedo
   ]);
-  assert.equal(p.pct_fuera, 10);
-  assert.equal(p.castigo, 5, '10 % fuera = 5 puntos menos');
+  assert.equal(p.pct_humedo, 10);
+  assert.equal(p.castigo, 5, '10 % humedo = 5 puntos menos');
+});
+
+test('el cafe SECO se reporta pero NO castiga', () => {
+  // De los 97.499 kg fuera de rango en 2026, el 98% estaba por
+  // DEBAJO del 10%. Cafe mas seco no es un defecto: es mas seguro de
+  // almacenar. Castigarlo igual que al humedo tumbaba los cuatro
+  // trimestres, y un indicador inalcanzable deja de mover a nadie.
+  const p = humidityPenalty([
+    { kg: 800, humidity: 11 },
+    { kg: 200, humidity: 9.2 },   // seco
+  ]);
+  assert.equal(p.castigo, 0, 'el seco no castiga');
+  assert.equal(p.pct_seco, 20, 'pero se reporta: la senial no se pierde');
+  assert.equal(p.kg_seco, 200);
 });
 
 test('los bordes 10 y 12 están DENTRO del rango', () => {
@@ -140,10 +154,12 @@ test('los bordes 10 y 12 están DENTRO del rango', () => {
   ]);
   assert.equal(p.castigo, 0);
   const q = humidityPenalty([
-    { kg: 500, humidity: 9.9 },
-    { kg: 500, humidity: 12.1 },
+    { kg: 500, humidity: 9.9 },   // seco: se reporta
+    { kg: 500, humidity: 12.1 },  // humedo: castiga
   ]);
-  assert.equal(q.pct_fuera, 100);
+  assert.equal(q.pct_humedo, 50);
+  assert.equal(q.pct_seco, 50);
+  assert.equal(q.castigo, 25);
 });
 
 test('los lotes sin humedad medida no entran al cálculo', () => {

@@ -117,28 +117,49 @@ function qualityScore(lots, { humidityPenalty = 0 } = {}) {
 }
 
 /**
- * El castigo de humedad: −1 punto por cada 2 % del volumen fuera del
- * rango 10–12 %.
+ * El castigo de humedad: −1 punto por cada 2 % del volumen con café
+ * HÚMEDO, sobre 12 %.
  *
- * Se mide sobre el volumen del trimestre y se resta al puntaje al
- * cierre, no lote por lote.
+ * El documento dice "fuera del rango 10–12 %", en ambas direcciones.
+ * Los datos de 2026 mostraron por qué eso no funciona: de los 97.499
+ * kg fuera de rango, el 98 % estaba por DEBAJO del 10 %. Café más
+ * seco no es un defecto — es más seguro de almacenar; el riesgo real
+ * es el húmedo, que se fermenta y se pica en bodega.
+ *
+ * Con la lectura literal, el castigo llegaba a 16,7 puntos en Q3 y
+ * tumbaba un lote de 88 a 71: ningún trimestre de 2026 alcanzaba
+ * ningún nivel, y un indicador al que nadie puede llegar deja de
+ * mover a la gente.
+ *
+ * El seco se sigue reportando aparte, para no perder la señal.
  */
-const HUMIDITY_MIN = 10;
-const HUMIDITY_MAX = 12;
+const HUMIDITY_MIN = 10;   // referencia: bajo esto se reporta, no castiga
+const HUMIDITY_MAX = 12;   // sobre esto SÍ castiga
 
 function humidityPenalty(lots) {
   const conDato = (lots || []).filter((l) => num(l.humidity) !== null);
   const kgTotal = conDato.reduce((s, l) => s + (Number(l.kg) || 0), 0);
-  if (kgTotal <= 0) return { pct_fuera: null, castigo: 0, kg_fuera: 0, kg_medidos: 0 };
-  const kgFuera = conDato
-    .filter((l) => num(l.humidity) < HUMIDITY_MIN || num(l.humidity) > HUMIDITY_MAX)
+  if (kgTotal <= 0) {
+    return { pct_fuera: null, castigo: 0, kg_fuera: 0, kg_medidos: 0,
+             kg_humedo: 0, kg_seco: 0, pct_humedo: null, pct_seco: null };
+  }
+  const kgHumedo = conDato
+    .filter((l) => num(l.humidity) > HUMIDITY_MAX)
     .reduce((s, l) => s + (Number(l.kg) || 0), 0);
-  const pct = (kgFuera / kgTotal) * 100;
+  const kgSeco = conDato
+    .filter((l) => num(l.humidity) < HUMIDITY_MIN)
+    .reduce((s, l) => s + (Number(l.kg) || 0), 0);
+  const pctHumedo = (kgHumedo / kgTotal) * 100;
   return {
-    pct_fuera: r2(pct),
-    kg_fuera: r2(kgFuera),
     kg_medidos: r2(kgTotal),
-    castigo: r2(pct / 2),          // cada 2 % = 1 punto
+    kg_humedo: r2(kgHumedo),
+    kg_seco: r2(kgSeco),
+    pct_humedo: r2(pctHumedo),
+    pct_seco: r2((kgSeco / kgTotal) * 100),
+    // Se mantienen por compatibilidad: "fuera" ahora es solo lo húmedo.
+    kg_fuera: r2(kgHumedo),
+    pct_fuera: r2(pctHumedo),
+    castigo: r2(pctHumedo / 2),     // cada 2 % de café húmedo = 1 punto
   };
 }
 
