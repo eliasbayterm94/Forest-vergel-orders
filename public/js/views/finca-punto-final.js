@@ -10,6 +10,7 @@ import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { navigate } from '../router.js';
 import { renderFilterButton } from '../ui/filters-sheet.js';
+import { conversionVerdict, conversionHint } from '../conversion-ranges.js';
 import { emptyStateCard } from '../ui/empty.js';
 import { openModal, confirmModal } from '../ui/modal.js';
 import { generateInventoryPdf, generateLotPassportPdf } from '../ui/pdf.js';
@@ -82,6 +83,7 @@ export async function fincaPuntoFinalView() {
     asignado:     { label: 'Asignado v.',   getter: (l) => Number(l.kg_green_assigned || 0) },
     disponible:   { label: 'Disponible v.', getter: (l) => Number(l.kg_green_available || 0) },
     conversion:   { label: 'Conversión',    getter: (l) => Number(l.conversion_factor || 0) },
+    ubicacion:    { label: 'Ubicación',     getter: (l) => (l.warehouse_location || '').toLowerCase() },
     humedad:      { label: 'Humedad',       getter: (l) => l.final_humidity == null ? -1 : Number(l.final_humidity) },
     parciales:    { label: 'Parciales',     getter: (l) => (l.partials || []).length },
     days_in_warehouse: { label: 'Días bodega',  getter: (l) => l.days_in_warehouse == null ? -1 : Number(l.days_in_warehouse) },
@@ -521,8 +523,11 @@ export async function fincaPuntoFinalView() {
         cellTxt('Disponible v.',
           `text-right font-mono font-semibold ${(l.kg_green_available || 0) > 0.01 ? 'text-ok' : 'text-ink-300'}`,
           fmtKg(l.kg_green_available || 0)),
-        cellTxt('Conversión', 'text-right font-mono', l.conversion_factor != null ? `${l.conversion_factor}×` : '—'),
+        cellNode('Conversión', 'text-right font-mono', conversionCell(l)),
         cellTxt('Humedad', 'text-right font-mono', l.final_humidity != null ? `${l.final_humidity}%` : '—'),
+        cellTxt('Ubicación',
+          l.warehouse_location ? 'text-[11px]' : 'text-[11px] text-warn',
+          l.warehouse_location || 'sin ubicar'),
         cellNode('Parciales', 'text-center', expandBtn),
         cellTxt('Días bodega', `text-right font-mono ${dwCls}`, l.days_in_warehouse == null ? '—' : `${l.days_in_warehouse}d`),
         cellTxt('Días proceso', 'text-right font-mono', l.days_since_start == null ? '—' : `${l.days_since_start}d`),
@@ -588,6 +593,7 @@ export async function fincaPuntoFinalView() {
         sortHeader('Disponible v.', 'disponible',  'text-right'),
         sortHeader('Conversión',    'conversion',  'text-right'),
         sortHeader('Humedad',       'humedad',     'text-right'),
+        sortHeader('Ubicación',     'ubicacion'),
         sortHeader('Parciales',     'parciales',   'text-center'),
         sortHeader('Días bodega',   'days_in_warehouse', 'text-right'),
         sortHeader('Días proceso',  'days_proceso','text-right'),
@@ -793,4 +799,27 @@ function daysBetween(fromYmd, toYmd) {
   const a = new Date(fromYmd + 'T00:00:00Z');
   const b = new Date(toYmd   + 'T00:00:00Z');
   return Math.max(0, Math.floor((b - a) / 86400000));
+}
+
+
+/**
+ * La celda de conversión, en rojo cuando se sale del rango normal.
+ *
+ * El rango depende del proceso Y de la etapa de entrada: un bache
+ * que entra en seco da ~1x y uno en cereza ~3,5x. Compararlos contra
+ * el mismo rango pintaría de rojo baches perfectos, y una alerta que
+ * se equivoca se deja de mirar.
+ */
+function conversionCell(l) {
+  const f = l.conversion_factor;
+  if (f == null) return el('span', { class: 'text-ink-300', text: '—' });
+  const v = conversionVerdict(f, l.process_type, l.processing_stage);
+  const fuera = v.estado === 'alto' || v.estado === 'bajo';
+  const node = el('span', {
+    class: fuera ? 'text-crit font-semibold' : '',
+    text: `${f}×${fuera ? (v.estado === 'alto' ? ' ↑' : ' ↓') : ''}`,
+  });
+  const hint = conversionHint(v);
+  if (hint) node.title = hint;
+  return node;
 }

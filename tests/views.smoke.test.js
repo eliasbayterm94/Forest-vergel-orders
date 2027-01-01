@@ -898,3 +898,54 @@ test('_lot-form · los kg de la materia siguen al peso tecleado', async () => {
   kg.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   assert.equal(origin.value, '80', 'lo que el usuario escribio manda');
 });
+
+// La conversión en rojo y la ubicación, en la tabla de Punto Final.
+//
+// El rojo solo sirve si acierta: pintar de rojo un bache que esta
+// bien hace que se deje de mirar la alerta. Por eso el rango
+// depende del proceso Y de la etapa de entrada.
+test('punto-final · la conversión fuera de rango sale en rojo', async () => {
+  const prev = CANNED['/api/production-lots-list'];
+  CANNED['/api/production-lots-list'] = { lots: [
+    // Natural en cereza: 3,59 es la mediana -> normal
+    { id: 'p1', bache_code: '26-OK', status: 'Ready', process_type: 'Natural',
+      processing_stage: 'cereza', conversion_factor: 3.59, kg_dried_output: 100,
+      kg_dried_available: 100, kg_green_actual: 54, warehouse_location: 'Punto Final' },
+    // 5,5 en Natural se pasa del 4,6 -> rojo
+    { id: 'p2', bache_code: '26-ALTO', status: 'Ready', process_type: 'Natural',
+      processing_stage: 'cereza', conversion_factor: 5.5, kg_dried_output: 100,
+      kg_dried_available: 100, kg_green_actual: 54, warehouse_location: null },
+  ] };
+  try {
+    const mod = await import(viewUrl('finca-punto-final.js'));
+    const node = await mod.fincaPuntoFinalView({ session: SESSIONS.finca });
+    const txt = node.textContent || '';
+    assert.match(txt, /Conversión/, 'la columna debe tener encabezado');
+    assert.match(txt, /Ubicación/);
+
+    // El que se pasa lleva la flecha; el normal no.
+    assert.match(txt, /5\.5×\s*↑/, 'el que se sale del rango se marca');
+    assert.ok(!/3\.59×\s*[↑↓]/.test(txt), 'el que está bien no se marca');
+
+    // Y el sin ubicar se ve.
+    assert.match(txt, /sin ubicar/);
+    assert.match(txt, /Punto Final/);
+  } finally {
+    CANNED['/api/production-lots-list'] = prev;
+  }
+});
+
+test('punto-final · encabezados y celdas quedan alineados', async () => {
+  // Una columna agregada en las celdas y no en el encabezado corre
+  // todos los datos una posición: el bache muestra la referencia,
+  // la referencia el proceso. Y no falla, solo miente.
+  const src = await import('node:fs').then((fs) =>
+    fs.readFileSync(new URL(viewUrl('finca-punto-final.js')), 'utf8'));
+  const headers = [...src.matchAll(/sortHeader\('([^']+)'/g)].map((m) => m[1]);
+  const cells = [...src.matchAll(/cell(?:Txt|Node)\('([^']+)'/g)].map((m) => m[1]);
+  // La primera celda es la casilla de selección, que no es ordenable
+  // y lleva su propio <th>.
+  assert.equal(cells[0], 'Sel');
+  assert.deepEqual(cells.slice(1), headers,
+    'cada celda debe tener su encabezado, en el mismo orden');
+});

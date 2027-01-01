@@ -35,6 +35,7 @@ const ALLOWED = new Set([
   'kg_dried_output', 'factor_rendimiento', 'kg_green_actual',
   'final_humidity',
   'infusion_id', 'infusion_pct',
+  'warehouse_location',
 ]);
 const PROCESS_TYPES = new Set(['Natural', 'Honey', 'Lavado']);
 

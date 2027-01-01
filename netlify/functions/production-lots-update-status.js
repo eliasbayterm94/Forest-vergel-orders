@@ -149,6 +149,11 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   }
   if (targetStatus === LOT_STATUS.Ready) {
     update.ready_date = ready_date || today;
+    // Donde queda el cafe. Hasta ahora el sistema marcaba Listo sin
+    // saber si habia llegado a bodega, y en el cierre de 2026 eso
+    // produjo el 99% de la diferencia contra el conteo fisico.
+    // Se respeta la ubicacion que traiga el bache si ya tiene una.
+    if (!lot.warehouse_location) update.warehouse_location = 'Punto Final';
     // Humedad final: si el operario la ingresó la usamos; si no, y
     // venimos de Resting, caemos a la humedad de salida del reposo
     // (esa misma es la humedad final del bache).

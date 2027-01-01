@@ -192,6 +192,18 @@ export async function fincaBacheDetailView() {
             (lot.status === 'Ready' || lot.status === 'Delivered')
               ? el('button', {
                   class: 'ctrm-btn ctrm-btn-soft ctrm-btn-sm',
+                  title: 'Dónde está físicamente el café',
+                  onClick: async () => {
+                    const r = await locationModal(lot);
+                    if (r && r.ok) await reload();
+                  },
+                }, [lot.warehouse_location
+                  ? `📍 ${lot.warehouse_location}`
+                  : '📍 Sin ubicar'])
+              : null,
+            (lot.status === 'Ready' || lot.status === 'Delivered')
+              ? el('button', {
+                  class: 'ctrm-btn ctrm-btn-soft ctrm-btn-sm',
                   title: 'Corregir kg seco de entrada a Punto Final (por error de captura)',
                   onClick: async () => {
                     const r = await adjustDriedModal(lot);
@@ -1233,4 +1245,54 @@ async function addRestingCycleModal(lot) {
       ]),
     ]);
   }, { title: 'Agregar ciclo de descanso retroactivo' });
+}
+
+
+/**
+ * Dónde está físicamente el bache.
+ *
+ * Al pasar a Listo queda en "Punto Final", que es lo normal. Esto
+ * sirve para cuando NO está ahí: todavía secándose, en otra bodega,
+ * en la trilladora. En el cierre de 2026 ese dato faltante produjo
+ * el 99 % de la diferencia contra el conteo físico.
+ */
+function locationModal(lot) {
+  const SUGERENCIAS = ['Punto Final', 'Secado', 'Trilladora', 'En tránsito', 'Otra bodega'];
+  return openModal(({ close }) => {
+    const input = el('input', {
+      class: 'ctrm-input', type: 'text', maxlength: '80',
+      value: lot.warehouse_location || '',
+      placeholder: 'Ej: Punto Final',
+    });
+    const chips = el('div', { class: 'flex flex-wrap gap-1' },
+      SUGERENCIAS.map((u) => {
+        const b = el('button', { class: 'ctrm-btn ctrm-btn-ghost ctrm-btn-sm', type: 'button' }, [u]);
+        b.addEventListener('click', () => { input.value = u; });
+        return b;
+      }));
+    const save = el('button', { class: 'ctrm-btn ctrm-btn-primary', type: 'button' }, ['Guardar']);
+    save.addEventListener('click', async () => {
+      const v = input.value.trim();
+      try {
+        await withBusy(save, 'Guardando…', () => api.lotUpdate({
+          lot_id: lot.id,
+          fields: { warehouse_location: v || null },
+        }));
+        toast(v ? `Ubicado en ${v}` : 'Ubicación borrada', 'success');
+        close({ ok: true });
+      } catch (e) { toast('No se pudo guardar: ' + e.message, 'error'); }
+    });
+    return el('div', { class: 'space-y-3' }, [
+      el('p', { class: 'text-[12px] text-ink-500',
+        text: 'Dónde está el café de este bache. Al pasar a Listo queda en '
+            + '«Punto Final»; cámbialo si está en otra parte.' }),
+      input,
+      chips,
+      el('div', { class: 'flex justify-end gap-2 pt-1' }, [
+        el('button', { class: 'ctrm-btn ctrm-btn-ghost', type: 'button',
+          onClick: () => close(null) }, ['Cancelar']),
+        save,
+      ]),
+    ]);
+  }, { title: `Ubicación · ${lot.bache_code || lot.lot_code}` });
 }
