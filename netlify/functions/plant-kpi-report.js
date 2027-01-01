@@ -47,9 +47,12 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
 
     // ── Metas del trimestre ────────────────────────────────────
     let target = { kg: 0, dias: null, meses_con_meta: 0 };
+    // Produccion cargada a mano, por mes. Cuando existe MANDA sobre
+    // la calculada: es el total del mes, no un complemento.
+    const manual = new Map();
     {
       const { data, error } = await sb.from('monthly_kpi_targets')
-        .select('month, kg_cherry_equivalent, rotation_days')
+        .select('month, kg_cherry_equivalent, rotation_days, kg_manual_override, manual_reason')
         .eq('year', year).in('month', months);
       if (error && !isMissingTable(error)) throw new Error(error.message);
       for (const r of data || []) {
@@ -60,6 +63,9 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
         // manda la más exigente.
         const d = num(r.rotation_days);
         if (d !== null) target.dias = target.dias === null ? d : Math.min(target.dias, d);
+
+        const ov = num(r.kg_manual_override);
+        if (ov !== null) manual.set(r.month, { kg: ov, motivo: r.manual_reason || null });
       }
     }
 
@@ -76,8 +82,23 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
 
     // ── Producción: los que ENTRARON en el trimestre ───────────
     const entraron = all.filter((l) => l.start_date >= from && l.start_date < to);
-    const kgEq = round2(entraron.reduce(
-      (s, l) => s + cherryEquivalent(l.kg_input_initial, l.processing_stage), 0));
+    // Calculado desde los baches, mes a mes: los meses con cifra
+    // manual se reemplazan enteros, no se mezclan.
+    const calcPorMes = new Map(months.map((m) => [m, 0]));
+    for (const l of entraron) {
+      const m = Number(String(l.start_date).slice(5, 7));
+      calcPorMes.set(m, (calcPorMes.get(m) || 0)
+        + cherryEquivalent(l.kg_input_initial, l.processing_stage));
+    }
+    let kgEq = 0;
+    const mesesManuales = [];
+    for (const m of months) {
+      const ov = manual.get(m);
+      if (ov) { kgEq += ov.kg; mesesManuales.push({ mes: m, kg: ov.kg, motivo: ov.motivo }); }
+      else kgEq += (calcPorMes.get(m) || 0);
+    }
+    kgEq = round2(kgEq);
+    const kgCalculado = round2([...calcPorMes.values()].reduce((a, b) => a + b, 0));
     const produccion = productionScore(kgEq, target.kg);
 
     // ── Rotación: los DESPACHADOS en el trimestre ──────────────
@@ -140,8 +161,10 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
       year, quarter, desde: from, hasta: to,
       meta: { kg_cherry_equivalent: round2(target.kg), rotation_days: target.dias,
               meses_con_meta: target.meses_con_meta },
-      produccion: { ...produccion, kg_cereza_equivalente: kgEq, baches: entraron.length,
-                    peso: 60 },
+      produccion: { ...produccion, kg_cereza_equivalente: kgEq,
+                    kg_calculado_de_baches: kgCalculado,
+                    meses_cargados_a_mano: mesesManuales,
+                    baches: entraron.length, peso: 60 },
       rotacion: { ...rotacion, dias_promedio: diasProm, baches: rot.lotes,
                   sin_fecha: rot.sin_fecha, peso: 40 },
       calidad: { ...calidad, humedad },

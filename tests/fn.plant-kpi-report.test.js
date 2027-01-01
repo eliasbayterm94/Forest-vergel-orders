@@ -148,3 +148,80 @@ test('un trimestre inválido se rechaza', async () => {
 test('la finca puede verlo', async () => {
   assert.equal((await call(db(), { year: '2027', quarter: '1' }, 'finca')).status, 200);
 });
+
+// ── La producción cargada a mano ────────────────────────────────
+//
+// El sistema no tiene toda la historia: en 2026 el Q1 registra
+// 52.335 kg contra 521.818 reales. Sin el override, un trimestre
+// que SÍ cumplió la meta aparece reprobado por un dato que nunca se
+// cargó.
+
+test('la cifra manual REEMPLAZA la calculada, no se suma', async () => {
+  const f = db({
+    monthly_kpi_targets: [
+      { id: 't1', year: 2027, month: 1, kg_cherry_equivalent: 100000,
+        rotation_days: 35, kg_manual_override: 500000,
+        manual_reason: 'Producción anterior al registro en el sistema' },
+      { id: 't2', year: 2027, month: 2, kg_cherry_equivalent: 100000, rotation_days: 35 },
+      { id: 't3', year: 2027, month: 3, kg_cherry_equivalent: 100000, rotation_days: 35 },
+    ],
+    production_lots: [
+      // Enero tiene 1.000 kg en baches, pero manda el override.
+      { ...LOT, id: 'a', bache_code: 'A', start_date: '2027-01-10', kg_input_initial: 1000 },
+      // Febrero no tiene override: sus baches sí cuentan.
+      { ...LOT, id: 'b', bache_code: 'B', start_date: '2027-02-10', kg_input_initial: 3000 },
+    ],
+  });
+  const r = await call(f);
+  // 500.000 (enero manual) + 3.000 (febrero calculado). Los 1.000
+  // de enero NO se suman: el override es el total del mes.
+  assert.equal(r.body.produccion.kg_cereza_equivalente, 503000);
+  assert.equal(r.body.produccion.kg_calculado_de_baches, 4000,
+    'el calculado se reporta aparte, para poder comparar');
+});
+
+test('se dice qué meses vienen cargados a mano, y por qué', async () => {
+  // Un número que sustenta desempeño y no viene de los lotes tiene
+  // que verse que no viene de los lotes.
+  const f = db({
+    monthly_kpi_targets: [
+      { id: 't1', year: 2027, month: 1, kg_cherry_equivalent: 100000, rotation_days: 35,
+        kg_manual_override: 500000, manual_reason: 'Producción anterior al registro' },
+      { id: 't2', year: 2027, month: 2, kg_cherry_equivalent: 100000, rotation_days: 35 },
+      { id: 't3', year: 2027, month: 3, kg_cherry_equivalent: 100000, rotation_days: 35 },
+    ],
+  });
+  const r = await call(f);
+  assert.equal(r.body.produccion.meses_cargados_a_mano.length, 1);
+  assert.equal(r.body.produccion.meses_cargados_a_mano[0].mes, 1);
+  assert.match(r.body.produccion.meses_cargados_a_mano[0].motivo, /anterior al registro/);
+});
+
+test('un override de CERO se respeta: cero es un dato', async () => {
+  // Number(0) es falsy. Si el código usara `ov || calculado`, un mes
+  // que de verdad produjo cero caería al calculado y mentiría.
+  const f = db({
+    monthly_kpi_targets: [
+      { id: 't1', year: 2027, month: 1, kg_cherry_equivalent: 100000, rotation_days: 35,
+        kg_manual_override: 0, manual_reason: 'Planta parada por mantenimiento' },
+      { id: 't2', year: 2027, month: 2, kg_cherry_equivalent: 100000, rotation_days: 35 },
+      { id: 't3', year: 2027, month: 3, kg_cherry_equivalent: 100000, rotation_days: 35 },
+    ],
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: 'A', start_date: '2027-01-10', kg_input_initial: 9999 },
+    ],
+  });
+  const r = await call(f);
+  assert.equal(r.body.produccion.kg_cereza_equivalente, 0,
+    'el cero manda sobre los 9.999 calculados');
+  assert.equal(r.body.produccion.meses_cargados_a_mano.length, 1);
+});
+
+test('sin override todo sigue saliendo de los baches', async () => {
+  const r = await call(db({ production_lots: [
+    { ...LOT, id: 'a', bache_code: 'A', kg_input_initial: 1000 },
+  ] }));
+  assert.equal(r.body.produccion.kg_cereza_equivalente, 1000);
+  assert.equal(r.body.produccion.kg_calculado_de_baches, 1000);
+  assert.deepEqual(r.body.produccion.meses_cargados_a_mano, []);
+});
