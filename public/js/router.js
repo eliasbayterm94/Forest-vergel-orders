@@ -75,6 +75,24 @@ export function defaultRouteFor(role) {
   return '/login';
 }
 
+/**
+ * ¿Este rol puede abrir esta ruta?
+ *
+ * Mandar a alguien a una ruta que su rol no alcanza lo deja en la
+ * pantalla de "sin acceso", que es peor que no moverlo: pierde lo
+ * que estaba viendo y no entiende por qué.
+ *
+ * Acepta la ruta con query ("/finca/bache?id=..."), que es como la
+ * arman quienes navegan.
+ */
+export function canReach(path, role) {
+  const limpia = String(path || '').split('?')[0];
+  const route = _routes.get(limpia);
+  if (!route) return false;
+  if (!route.roles) return true;
+  return !!role && route.roles.includes(role);
+}
+
 export async function handleHashChange() {
   if (!_mountNode) return;
   const path = currentPath();

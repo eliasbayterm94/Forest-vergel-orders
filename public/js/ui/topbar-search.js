@@ -5,7 +5,8 @@
 import { el } from './el.js';
 import { api } from '../api.js';
 import { fmtKg, fmtDate, statusLabel } from './format.js';
-import { navigate } from '../router.js';
+import { navigate, canReach } from '../router.js';
+import { getSession } from '../auth.js';
 import { toast } from './toast.js';
 
 const DEBOUNCE_MS = 300;
@@ -109,27 +110,28 @@ export function topbarSearch() {
     ]);
   }
 
-  function goToOrder(o) {
+  /**
+   * Abre LO QUE SE ELIGIO, no la pantalla donde vive.
+   *
+   * Antes esto mandaba a la lista —produccion, despachos, tablero—
+   * segun el estado, y dejaba un aviso que decia "Buscando bache X".
+   * Buscar no era buscar: era adivinar a que pantalla ir y despues
+   * encontrarlo uno mismo entre cientos de filas.
+   *
+   * Si el rol no alcanza el detalle, NO se navega: mandar a alguien a
+   * la pantalla de "sin acceso" le hace perder lo que estaba viendo.
+   */
+  function abrir(ruta, que) {
     closeAndClear();
-    // Mejor navegacion segun status. Inbox para pendientes; lots para en
-    // produccion; tablero para los demas.
-    if (o.status === 'Pending')          navigate('/finca/inbox');
-    else if (['Accepted','PartiallyAccepted','InProduction'].includes(o.status))
-      navigate('/finca/lots');
-    else navigate('/forest/dashboard');
-    toast(`Buscando pedido ${o.code}`, 'info', 2000);
+    if (!canReach(ruta, (getSession() || {}).role)) {
+      toast(`Tu rol no puede abrir el detalle de ${que}.`, 'warn', 5000);
+      return;
+    }
+    navigate(ruta);
   }
-  function goToLot(l) {
-    closeAndClear();
-    if (l.status === 'Delivered') navigate('/finca/despachos');
-    else navigate('/finca/lots');
-    toast(`Buscando bache ${l.code}`, 'info', 2000);
-  }
-  function goToShipment(s) {
-    closeAndClear();
-    navigate('/finca/despachos');
-    toast(`Buscando despacho ${s.code}`, 'info', 2000);
-  }
+  function goToOrder(o)    { abrir(`/pedido?id=${encodeURIComponent(o.id)}`, `${o.code}`); }
+  function goToLot(l)      { abrir(`/finca/bache?id=${encodeURIComponent(l.id)}`, `${l.code}`); }
+  function goToShipment(s) { abrir(`/finca/despachos?focus=${encodeURIComponent(s.id)}`, `${s.code}`); }
   function closeAndClear() {
     input.value = '';
     hide();
