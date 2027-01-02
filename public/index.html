@@ -803,6 +803,42 @@
                          color:var(--yellow); line-height:1; letter-spacing:-.02em; margin-top:6px; }
       .ctrm-hero .h-sub{ font-size:11px; color:rgba(255,255,255,.62); margin-top:6px; }
 
+
+      /* ── Panel de "qué falta" ──────────────────────────────────
+         Indicadores FIJOS en columnas fijas: etiqueta · valor ·
+         progreso · estado. El ojo aprende donde mirar y deja de
+         leer: se escanea la columna de estado y se salta a lo rojo. */
+      .ctrm-falta{ background:#fff; border:1px solid var(--sand); border-radius:var(--radius); overflow:hidden; }
+      .ctrm-falta .f-head{ display:flex; justify-content:space-between; align-items:baseline;
+                           gap:10px; padding:13px 18px; border-bottom:1px solid var(--sand); flex-wrap:wrap; }
+      .ctrm-falta .f-grupo{ border-bottom:1px solid var(--sand); }
+      .ctrm-falta .f-grupo:last-child{ border-bottom:0; }
+      .ctrm-falta .f-gh{ display:flex; align-items:baseline; gap:10px; padding:10px 18px 8px; flex-wrap:wrap; }
+      .ctrm-falta .f-gh b{ font-family:var(--font-display); font-size:11px; letter-spacing:.14em;
+                           text-transform:uppercase; color:var(--navy); }
+      .ctrm-falta .f-gh span{ font-family:var(--mono); font-size:10px; color:var(--ink-500); }
+      .ctrm-ind{ display:grid; grid-template-columns:118px 1fr 78px 96px; gap:10px; align-items:center;
+                 padding:6px 18px; border-top:1px solid var(--ink-50); }
+      .ctrm-ind:hover{ background:#fcfcfa; }
+      .ctrm-ind .i-et{ font-family:var(--mono); font-size:10px; color:var(--ink-500);
+                       text-transform:uppercase; letter-spacing:.06em; }
+      .ctrm-ind .i-va{ font-family:var(--mono); font-size:12px; color:var(--ink-700); min-width:0; }
+      .ctrm-ind .i-va b{ color:var(--navy); font-weight:500; }
+      .ctrm-ind .i-pr{ font-family:var(--mono); font-size:10px; color:var(--ink-300); text-align:right; }
+      .ctrm-ind .i-es{ text-align:right; }
+      .ctrm-ind .i-bar{ display:block; height:4px; border-radius:999px; background:var(--sand);
+                        margin-top:4px; overflow:hidden; }
+      .ctrm-ind .i-bar > i{ display:block; height:100%; border-radius:999px; }
+      .ctrm-falta .f-vale{ font-family:var(--mono); font-size:10px; color:var(--ink-500); padding:8px 18px 12px; }
+      .ctrm-falta .f-vale b{ color:var(--navy); font-weight:500; }
+      /* Bajo 700px las cuatro columnas no caben: la etiqueta toma su
+         propia linea y el resto se reparte. */
+      @media (max-width:700px){
+        .ctrm-ind{ grid-template-columns:1fr auto; gap:3px 10px; }
+        .ctrm-ind .i-et{ grid-column:1 / -1; }
+        .ctrm-ind .i-pr{ text-align:left; }
+      }
+
       /* Barra segmentada alta — un entero partido en bloques. Sin
          línea de base, así que ningún extremo va cuadrado; 2px de
          superficie separan los bloques, no un borde. */

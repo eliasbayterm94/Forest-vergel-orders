@@ -214,7 +214,12 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
     // ya se calculo arriba.
     const meses = quarter ? QUARTER_MONTHS[quarter] : [1,2,3,4,5,6,7,8,9,10,11,12];
     const base = crudos[quarter || 'anio'];
-    const sel = { ...base, baches: detalleDe(ctx, meses, base) };
+    const hoy = new Date().toISOString().slice(0, 10);
+    const sel = {
+      ...base,
+      baches: detalleDe(ctx, meses, base),
+      pendientes: pendientesDe(ctx, base, hoy),
+    };
 
     return ok({
       year, quarter, desde: sel.desde, hasta: sel.hasta,
@@ -230,6 +235,7 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
       calidad: sel.calidad,
       bono: sel.bono,
       premio: sel.premio,
+      pendientes: sel.pendientes,
       baches: sel.baches,
     });
   } catch (e) {
@@ -331,6 +337,111 @@ function periodo(ctx, meses) {
   const out = { desde: from, hasta: to, meta, produccion, rotacion, calidad, bono, premio };
 
   return out;
+}
+
+/**
+ * Los nueve indicadores de "qué falta".
+ *
+ * Son FIJOS: aparecen siempre, aunque esten en verde. Si los que
+ * cumplen desaparecieran, la lista cambiaria de forma cada trimestre
+ * y habria que releerla entera en vez de escanearla.
+ *
+ * Solo se calcula para el periodo ELEGIDO: los cuatro trimestres de
+ * la franja no lo muestran.
+ */
+function pendientesDe(ctx, base, hoy) {
+  const { all, despacho, scores } = ctx;
+  const from = base.desde, to = base.hasta;
+  const cal = base.calidad || {};
+  const castigo = (cal.humedad && cal.humedad.castigo) || 0;
+
+  // ── Dias que quedan: solo si el periodo esta EN CURSO ──
+  // Un trimestre cerrado no tiene dias por delante, y decir "quedan
+  // 0" invita a creer que hay algo por hacer hoy.
+  let diasRestantes = null, diasCorridos = null;
+  if (hoy >= from && hoy < to) {
+    diasRestantes = Math.max(0, Math.round((Date.parse(to) - Date.parse(hoy)) / 86400000));
+    diasCorridos = Math.max(1, Math.round((Date.parse(hoy) - Date.parse(from)) / 86400000));
+  }
+
+  // ── Calidad ──
+  const salieron = all.filter((l) => l.ready_date >= from && l.ready_date < to);
+  const sinCatar = salieron.filter((l) => !scores.has(l.id));
+  const kgSalieron = round2(salieron.reduce((a, l) => a + (num(l.kg_dried_output) || 0), 0));
+  const kgSinCatar = round2(sinCatar.reduce((a, l) => a + (num(l.kg_dried_output) || 0), 0));
+  const kgCatado = cal.kg_con_puntaje || 0;
+
+  const niveles = (cal.niveles || []).filter((n) => n.salarios > 0).map((n) => ({
+    nivel: n.nivel,
+    etiqueta: n.etiqueta,
+    salarios: n.salarios,
+    minScore: n.minScore,
+    share_pedido: n.minShare,
+    share_actual: n.share,
+    cumple: !!n.cumple,
+    // Cuanto cafe mas tendria que estar sobre el puntaje, con el
+    // volumen catado de HOY. Si se catan mas lotes el denominador
+    // crece y esta cifra cambia: por eso el indicador de "sin catar"
+    // va primero.
+    kg_faltantes: kgCatado > 0 && !n.cumple
+      ? round2(Math.max(0, (n.minShare / 100) * kgCatado - (n.kg || 0)))
+      : 0,
+  }));
+
+  // ── Produccion ──
+  const metaKg = base.meta.kg_cherry_equivalent || 0;
+  const logrado = base.produccion.kg_cereza_equivalente || 0;
+  const UMBRAL = 90;
+  const kgParaUmbral = metaKg > 0
+    ? round2(Math.max(0, (UMBRAL / 100) * metaKg - logrado))
+    : null;
+  // Los que siguen en planta: kg que todavia pueden entrar al periodo.
+  const enProceso = all.filter((l) =>
+    ['InFermentation', 'Drying', 'Resting'].includes(l.status)
+    && l.start_date >= from && l.start_date < to);
+  const kgEnProceso = round2(enProceso.reduce(
+    (a, l) => a + cherryEquivalent(l.kg_input_initial, l.processing_stage), 0));
+
+  // ── Rotacion ──
+  const metaDias = base.meta.rotation_days;
+  const prom = base.rotacion.dias_promedio;
+  const margen = (metaDias !== null && prom !== null) ? round2(metaDias - prom) : null;
+  // Listos que aun no salen: cuando salgan entran al promedio con
+  // los dias que lleven, asi que son riesgo, no inventario quieto.
+  const sinDespachar = all.filter((l) =>
+    l.status === 'Ready' && l.ready_date && l.ready_date < to && !despacho.has(l.id));
+  const kgSinDespachar = round2(sinDespachar.reduce((a, l) => a + (num(l.kg_dried_output) || 0), 0));
+  let masViejo = null;
+  for (const l of sinDespachar) {
+    if (!l.start_date) continue;
+    const d = Math.round((Date.parse(hoy) - Date.parse(l.start_date)) / 86400000);
+    if (Number.isFinite(d) && (masViejo === null || d > masViejo)) masViejo = d;
+  }
+
+  return {
+    dias_restantes: diasRestantes,
+    dias_corridos: diasCorridos,
+    calidad: {
+      sin_catar: {
+        baches: sinCatar.length,
+        kg: kgSinCatar,
+        pct_del_volumen: kgSalieron > 0 ? round2((kgSinCatar / kgSalieron) * 100) : null,
+      },
+      niveles,
+    },
+    produccion: {
+      umbral_pct: UMBRAL,
+      kg_para_umbral: kgParaUmbral,
+      ritmo_necesario: (kgParaUmbral !== null && diasRestantes)
+        ? round2(kgParaUmbral / diasRestantes) : null,
+      ritmo_actual: diasCorridos ? round2(logrado / diasCorridos) : null,
+      en_proceso: { baches: enProceso.length, kg_cereza_equivalente: kgEnProceso },
+    },
+    rotacion: {
+      margen_dias: margen,
+      sin_despachar: { baches: sinDespachar.length, kg: kgSinDespachar, dias_mas_viejo: masViejo },
+    },
+  };
 }
 
 /**

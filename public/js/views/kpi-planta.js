@@ -237,6 +237,11 @@ function render(r, estado, reload) {
     ]),
   ]));
 
+  // ── Qué falta ───────────────────────────────────────────────
+  // Va antes del detalle: es lo accionable, y lo accionable no se
+  // pone debajo de una tabla de 100 filas.
+  if (r.pendientes) out.push(...seccionFalta(r));
+
   // ── Calidad en kilos ────────────────────────────────────────
   out.push(...seccionCalidad(r, estado, reload));
 
@@ -465,6 +470,205 @@ function puntos(cumple) {
   if (!hay(cumple)) return el('span', { class: 'ctrm-pill muted px-[6px] py-[1px]', text: 'sin dato' });
   const tono = cumple >= 95 ? 'ok' : (cumple > 0 ? 'warn' : 'crit');
   return el('span', { class: `ctrm-pill ${tono} px-[6px] py-[1px]`, text: `${NUM0.format(cumple)} pts` });
+}
+
+// ── Qué falta ─────────────────────────────────────────────────
+//
+// Nueve indicadores FIJOS, siempre los mismos y en el mismo orden.
+// Los que cumplen siguen apareciendo: si desaparecieran, la lista
+// cambiaría de forma cada trimestre y habría que releerla entera en
+// vez de escanearla.
+//
+// Calidad va primero aunque el documento la liste al final: es la
+// que multiplica. Sin nivel, lo que se haga en producción y rotación
+// vale cero, y mandar al equipo a producir sería mandarlo a correr
+// en la dirección equivocada.
+
+function seccionFalta(r) {
+  const p = r.pendientes;
+  const pr = r.premio || {};
+  const cab = el('div', { class: 'f-head' }, [
+    el('div', {}, [
+      el('p', { class: 'eyebrow',
+        text: `Qué falta en ${r.quarter ? `Q${r.quarter} ` : ''}${r.year}` }),
+      hay(p.dias_restantes)
+        ? el('p', { class: 'mono text-[10px] text-ink-500 mt-[2px]',
+            text: `quedan ${NUM0.format(p.dias_restantes)} ${p.dias_restantes === 1 ? 'día' : 'días'}` })
+        : el('p', { class: 'mono text-[10px] text-ink-300 mt-[2px]', text: 'periodo cerrado' }),
+    ]),
+    el('span', { class: `ctrm-pill ${pr.salarios > 0 ? 'ok' : 'crit'}`,
+      text: `bono hoy · ${sal(pr.salarios || 0)} ${pr.salarios === 1 ? 'salario' : 'salarios'}` }),
+  ]);
+
+  return [
+    el('div', { class: 'flex justify-between items-baseline mt-[22px] mb-[9px]' }, [
+      el('p', { class: 'eyebrow', text: 'Qué falta y qué tocaría hacer' }),
+    ]),
+    el('div', { class: 'ctrm-falta' }, [
+      cab,
+      grupoCalidad(p, pr),
+      grupoProduccion(r, p),
+      grupoRotacion(r, p),
+    ]),
+  ];
+}
+
+/** Una fila de indicador: etiqueta · valor · progreso · estado. */
+function indicador(etiqueta, valor, progreso, estado, barra) {
+  return el('div', { class: 'ctrm-ind' }, [
+    el('span', { class: 'i-et', text: etiqueta }),
+    el('span', { class: 'i-va' }, [
+      valor,
+      barra
+        ? el('span', { class: 'i-bar' }, [
+            el('i', { style: `width:${Math.max(0, Math.min(100, barra.pct))}%;background:var(--${barra.tono})` }),
+          ])
+        : null,
+    ].filter(Boolean)),
+    el('span', { class: 'i-pr', text: progreso || '' }),
+    el('span', { class: 'i-es' }, [estado].filter(Boolean)),
+  ]);
+}
+
+/** Tres estados, no cinco: con más matices nadie distingue el tercero del cuarto. */
+function estadoPill(clase, texto) {
+  return el('span', { class: `ctrm-pill ${clase} text-[9px] px-[7px] py-[1px]`, text: texto });
+}
+const FALTA = () => estadoPill('crit', 'falta');
+const CERCA = () => estadoPill('warn', 'cerca');
+const LISTO = () => estadoPill('ok', 'listo');
+
+function valor(partes) {
+  return el('span', {}, partes.map((x) =>
+    (typeof x === 'string' ? x : el('b', { text: x.b }))));
+}
+
+function grupoCalidad(p, pr) {
+  const c = p.calidad;
+  const sc = c.sin_catar;
+  const filas = [];
+
+  filas.push(indicador('sin catar',
+    sc.baches > 0
+      ? valor([{ b: NUM0.format(sc.baches) }, ` ${sc.baches === 1 ? 'lote' : 'lotes'} · ${kg2(sc.kg)} kg`])
+      : valor(['todo catado']),
+    hay(sc.pct_del_volumen) && sc.baches > 0 ? `${NUM0.format(sc.pct_del_volumen)}% del vol.` : '',
+    sc.baches > 0
+      ? el('a', { class: 'ctrm-chip text-[10px]', href: '#/calidad', text: '→ cargar' })
+      : LISTO()));
+
+  for (const n of c.niveles) {
+    const val = n.cumple
+      ? valor(['alcanzado'])
+      : (n.kg_faltantes > 0
+          ? valor(['faltan ', { b: `${kg2(n.kg_faltantes)} kg` }, ` ≥ ${NUM0.format(n.minScore)} pts`])
+          : valor(['sin volumen catado']));
+    const prog = hay(n.share_actual)
+      ? `${NUM0.format(n.share_actual)} / ${NUM0.format(n.share_pedido)}%`
+      : `— / ${NUM0.format(n.share_pedido)}%`;
+    const barra = hay(n.share_actual) && n.share_pedido > 0
+      ? { pct: (n.share_actual / n.share_pedido) * 100, tono: n.cumple ? 'ok' : 'crit' }
+      : null;
+    filas.push(indicador(n.etiqueta, val, prog, n.cumple ? LISTO() : FALTA(), barra));
+  }
+
+  // Los salarios del nivel son enteros (1, 2, 3): "Nivel 1 1,00"
+  // se lee peor que "Nivel 1 = 1".
+  const vale = c.niveles.map((n) => `${n.etiqueta} = ${NUM0.format(n.salarios)}`).join(' · ');
+  return el('div', { class: 'f-grupo' }, [
+    el('div', { class: 'f-gh' }, [
+      el('b', { text: 'Calidad' }),
+      el('span', { text: pr.sin_calidad_medida
+        ? 'sin medir · no se puede calcular el bono'
+        : (pr.nivel ? `${pr.nivel_etiqueta} · es lo que multiplica` : 'sin nivel · hoy el bono es CERO por esto') }),
+    ]),
+    ...filas,
+    el('p', { class: 'f-vale' }, ['vale · ', el('b', { text: vale }), ' salarios']),
+  ]);
+}
+
+function grupoProduccion(r, p) {
+  const pp = p.produccion;
+  const filas = [];
+  const pct = r.produccion.pct;
+
+  filas.push(indicador(`para el ${NUM0.format(pp.umbral_pct)}%`,
+    !hay(pp.kg_para_umbral) ? valor(['sin meta cargada'])
+      : (pp.kg_para_umbral > 0
+          ? valor(['faltan ', { b: `${kg2(pp.kg_para_umbral)} kg eq.` }])
+          : valor(['umbral alcanzado'])),
+    hay(pct) ? `${NUM0.format(pct)} / ${NUM0.format(pp.umbral_pct)}%` : '',
+    !hay(pp.kg_para_umbral) ? null : (pp.kg_para_umbral > 0 ? CERCA() : LISTO()),
+    hay(pct) ? { pct: (pct / pp.umbral_pct) * 100, tono: pp.kg_para_umbral > 0 ? 'warn' : 'ok' } : null));
+
+  filas.push(indicador('ritmo',
+    hay(pp.ritmo_necesario)
+      ? valor([{ b: `${kg2(pp.ritmo_necesario)} kg eq./día` },
+               hay(pp.ritmo_actual) ? ` · hoy ${kg2(pp.ritmo_actual)}` : ''])
+      : valor(['periodo cerrado']),
+    hay(p.dias_restantes) ? `${NUM0.format(p.dias_restantes)} días` : '',
+    !hay(pp.ritmo_necesario) ? null
+      : (hay(pp.ritmo_actual) && pp.ritmo_actual >= pp.ritmo_necesario ? LISTO() : CERCA())));
+
+  const ep = pp.en_proceso;
+  filas.push(indicador('en proceso',
+    ep.baches > 0
+      ? valor([{ b: NUM0.format(ep.baches) }, ` ${ep.baches === 1 ? 'bache' : 'baches'} · ${kg2(ep.kg_cereza_equivalente)} kg eq.`])
+      : valor(['ninguno']),
+    ep.baches > 0 ? 'aún pueden entrar' : '',
+    ep.baches > 0 ? CERCA() : null));
+
+  return el('div', { class: 'f-grupo' }, [
+    el('div', { class: 'f-gh' }, [
+      el('b', { text: 'Producción' }),
+      el('span', { text: `${pct === null ? '—' : NUM0.format(pct) + '%'} de la meta · pesa 60%` }),
+    ]),
+    ...filas,
+    hay(pp.kg_para_umbral) && pp.kg_para_umbral > 0
+      ? el('p', { class: 'f-vale' }, ['vale · llegar al ', el('b', { text: `${NUM0.format(pp.umbral_pct)}%` }),
+          ' sube el cumplimiento de ', el('b', { text: pct1(r.bono) }), ' a ',
+          el('b', { text: pct1(90 * 0.6 + (Number(r.rotacion.cumple) || 0) * 0.4) })])
+      : null,
+  ].filter(Boolean));
+}
+
+function grupoRotacion(r, p) {
+  const pr2 = p.rotacion;
+  const filas = [];
+  const meta = r.meta.rotation_days;
+  const prom = r.rotacion.dias_promedio;
+
+  filas.push(indicador('margen',
+    hay(pr2.margen_dias)
+      ? valor([{ b: `${num2(Math.abs(pr2.margen_dias))} días` }, pr2.margen_dias >= 0 ? ' de sobra' : ' pasado'])
+      : valor(['sin lotes cerrados']),
+    hay(prom) && hay(meta) ? `${num2(prom)} / ${NUM0.format(meta)}` : '',
+    !hay(pr2.margen_dias) ? null
+      : (pr2.margen_dias < 0 ? FALTA() : (pr2.margen_dias < 2 ? CERCA() : LISTO())),
+    hay(prom) && hay(meta) ? { pct: (prom / meta) * 100, tono: pr2.margen_dias >= 0 ? 'warn' : 'crit' } : null));
+
+  const sd = pr2.sin_despachar;
+  filas.push(indicador('sin despachar',
+    sd.baches > 0
+      ? valor([{ b: NUM0.format(sd.baches) }, ` ${sd.baches === 1 ? 'bache' : 'baches'}`,
+               hay(sd.dias_mas_viejo) ? ` · más viejo ${NUM0.format(sd.dias_mas_viejo)} d` : ''])
+      : valor(['ninguno']),
+    sd.baches > 0 ? `${kg2(sd.kg)} kg` : '',
+    sd.baches > 0 ? FALTA() : LISTO()));
+
+  return el('div', { class: 'f-grupo' }, [
+    el('div', { class: 'f-gh' }, [
+      el('b', { text: 'Rotación' }),
+      el('span', { text: hay(prom)
+        ? `${num2(prom)} días · meta ${hay(meta) ? NUM0.format(meta) : '—'} · ${r.rotacion.cumple > 0 ? 'cumple' : 'no cumple'}`
+        : 'sin lotes cerrados' }),
+    ]),
+    ...filas,
+    hay(meta)
+      ? el('p', { class: 'f-vale' }, ['vale · pasar de ', el('b', { text: `${NUM0.format(meta)}` }),
+          ' a ', el('b', { text: `${NUM0.format(meta + 1)} días` }), ' baja el cumplimiento de 100% a 90%'])
+      : null,
+  ].filter(Boolean));
 }
 
 // ── Calidad, en kilos ─────────────────────────────────────────

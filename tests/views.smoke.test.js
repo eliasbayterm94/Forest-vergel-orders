@@ -166,6 +166,23 @@ const CANNED = {
           rotacion: { pct: 100, cumple: 100, dias_promedio: 29.5, baches: 86 }, calidad: { nivel: 1, etiqueta: 'Nivel 1', sin_medir: false }, premio: { nivel: 1, nivel_etiqueta: 'Nivel 1', salarios_base: 1, bono_adicional: 0, salarios: 0.4, sin_calidad_medida: false, pct_cumplimiento: 40 } },
       ],
     },
+    pendientes: {
+      dias_restantes: 21, dias_corridos: 71,
+      calidad: {
+        sin_catar: { baches: 23, kg: 4515, pct_del_volumen: 14 },
+        niveles: [
+          { nivel: 1, etiqueta: 'Nivel 1', salarios: 1, minScore: 86,
+            share_pedido: 80, share_actual: 74, cumple: false, kg_faltantes: 1240 },
+          { nivel: 2, etiqueta: 'Nivel 2', salarios: 2, minScore: 87,
+            share_pedido: 60, share_actual: 41, cumple: false, kg_faltantes: 5980 },
+          { nivel: 3, etiqueta: 'Nivel 3', salarios: 3, minScore: 88,
+            share_pedido: 20, share_actual: 31, cumple: true, kg_faltantes: 0 },
+        ],
+      },
+      produccion: { umbral_pct: 90, kg_para_umbral: 91827, ritmo_necesario: 4373,
+                    ritmo_actual: 3180, en_proceso: { baches: 7, kg_cereza_equivalente: 18400 } },
+      rotacion: { margen_dias: 0.5, sin_despachar: { baches: 5, kg: 1820, dias_mas_viejo: 34 } },
+    },
     baches: [
       { id: 'l2', bache_code: '26-706', process_type: 'Honey', processing_stage: 'cereza',
         start_date: '2026-10-05', ready_date: '2026-11-18', shipped_date: null, dias: null,
@@ -1244,7 +1261,9 @@ test('kpi-planta · sin metas cargadas lo dice, no muestra cero', async () => {
     await new Promise((r) => setTimeout(r, 0));
     const txt = node.textContent || '';
     assert.match(txt, /Sin metas cargadas/);
-    assert.ok(!/faltan/.test(txt), 'no dice cuánto falta si no hay meta');
+    // El panel de calidad sí dice "faltan X kg" con razón: lo que no
+    // puede decir es cuánto falta para una meta que no existe.
+    assert.ok(!/para la meta del año/.test(txt), 'no inventa una meta');
   } finally {
     CANNED['/api/plant-kpi-report'] = prev;
   }
@@ -1501,4 +1520,70 @@ test('kpi-planta · la franja marca los trimestres que pagan cero', async () => 
   assert.equal(node.querySelectorAll('.ctrm-qcell.sin-nivel').length, 2);
   // Y el año suma salarios, no promedia porcentajes
   assert.match(txt, /0,40 salarios/);
+});
+
+// ── El panel de "qué falta" ─────────────────────────────────────
+
+test('kpi-planta · los nueve indicadores, con su valor y su estado', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  // Calidad primero: es la que multiplica.
+  assert.match(txt, /Qué falta en Q4 2026/);
+  assert.match(txt, /quedan 21 días/);
+  assert.match(txt, /sin catar/);
+  assert.match(txt, /23 lotes/);
+  assert.match(txt, /faltan 1\.240,00 kg ≥ 86 pts/);
+  assert.match(txt, /faltan 5\.980,00 kg ≥ 87 pts/);
+  // Producción
+  assert.match(txt, /faltan 91\.827,00 kg eq\./);
+  assert.match(txt, /4\.373,00 kg eq\.\/día/);
+  assert.match(txt, /7 baches · 18\.400,00 kg eq\./);
+  // Rotación
+  assert.match(txt, /0,5 días de sobra/);
+  assert.match(txt, /5 baches · más viejo 34 d/);
+
+  // Nueve indicadores, ni uno más ni uno menos.
+  assert.equal(node.querySelectorAll('.ctrm-ind').length, 9);
+});
+
+test('kpi-planta · los indicadores que CUMPLEN siguen apareciendo', async () => {
+  // Si desaparecieran, la lista cambiaría de forma cada trimestre y
+  // habría que releerla entera en vez de escanearla.
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /alcanzado/, 'Nivel 3 cumple y se muestra igual');
+  assert.match(txt, /listo/);
+  assert.match(txt, /falta/);
+});
+
+test('kpi-planta · un periodo CERRADO no dice cuántos días quedan', async () => {
+  // "Quedan 0 días" invita a creer que hay algo por hacer hoy.
+  const prev = CANNED['/api/plant-kpi-report'];
+  CANNED['/api/plant-kpi-report'] = {
+    ...prev,
+    pendientes: { ...prev.pendientes, dias_restantes: null, dias_corridos: null,
+      produccion: { ...prev.pendientes.produccion, ritmo_necesario: null, ritmo_actual: null } },
+  };
+  try {
+    const mod = await import(viewUrl('kpi-planta.js'));
+    const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /periodo cerrado/);
+    assert.ok(!/quedan 0 días/.test(txt));
+  } finally { CANNED['/api/plant-kpi-report'] = prev; }
+});
+
+test('kpi-planta · el panel enlaza a donde se arregla', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const enlace = [...node.querySelectorAll('a')].find((a) => /cargar/.test(a.textContent));
+  assert.ok(enlace, 'hay enlace para cargar puntajes');
+  assert.equal(enlace.getAttribute('href'), '#/calidad');
 });

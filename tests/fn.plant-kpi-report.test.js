@@ -523,3 +523,110 @@ test('solo pide los envios del año, no todos los del historial', async () => {
   // es el de febrero, no el viejo.
   assert.equal(r.body.baches.find((b) => b.bache_code === '27-001').shipped_date, '2027-02-10');
 });
+
+// ── Los nueve indicadores de "qué falta" ────────────────────────
+//
+// Son FIJOS: aparecen siempre, aunque estén en verde. Si los que
+// cumplen desaparecieran, la lista cambiaría de forma cada trimestre
+// y habría que releerla entera en vez de escanearla.
+
+test('dice cuántos baches faltan por catar, y cuántos kg', async () => {
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-001', kg_dried_output: 300 },
+      { ...LOT, id: 'b', bache_code: '27-002', kg_dried_output: 200 },
+    ],
+    lot_quality_scores: [
+      { id: 'q1', production_lot_id: 'a', source: 'forest', score: 87, lot_partial_id: null },
+    ],
+  }));
+  const sc = r.body.pendientes.calidad.sin_catar;
+  assert.equal(sc.baches, 1);
+  assert.equal(sc.kg, 200);
+  assert.equal(sc.pct_del_volumen, 40, '200 de 500 kg');
+});
+
+test('dice cuántos kg faltan para cada nivel, y cuánto vale', async () => {
+  // Un solo bache en 86,5: cumple Nivel 1 (100 % ≥ 86) pero no
+  // Nivel 2, que pide 60 % sobre 87.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_dried_output: 1000 }],
+    lot_quality_scores: [
+      { id: 'q1', production_lot_id: 'a', source: 'forest', score: 86.5, lot_partial_id: null },
+    ],
+  }));
+  const n = Object.fromEntries(r.body.pendientes.calidad.niveles.map((x) => [x.nivel, x]));
+  assert.equal(n[1].cumple, true);
+  assert.equal(n[1].kg_faltantes, 0, 'el que cumple no pide nada');
+  assert.equal(n[1].salarios, 1, 'y dice cuánto vale');
+  assert.equal(n[2].cumple, false);
+  assert.equal(n[2].kg_faltantes, 600, '60 % de 1.000 kg sobre 87');
+  assert.equal(n[3].kg_faltantes, 200, '20 % sobre 88');
+});
+
+test('los tres niveles aparecen SIEMPRE, cumplan o no', async () => {
+  const r = await call(db());
+  assert.deepEqual(r.body.pendientes.calidad.niveles.map((n) => n.nivel), [1, 2, 3]);
+});
+
+test('dice cuántos kg faltan para el 90 % que paga', async () => {
+  // Meta 300.000, logrado 200.000: el 90 % son 270.000.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 200000 }],
+  }));
+  const p = r.body.pendientes.produccion;
+  assert.equal(p.umbral_pct, 90);
+  assert.equal(p.kg_para_umbral, 70000);
+});
+
+test('pasado el 90 %, lo que falta es CERO y no negativo', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 300000 }],
+  }));
+  assert.equal(r.body.pendientes.produccion.kg_para_umbral, 0);
+});
+
+test('cuenta los baches en proceso: kg que aún pueden entrar', async () => {
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-001', status: 'Drying', kg_input_initial: 5000 },
+      { ...LOT, id: 'b', bache_code: '27-002', status: 'InFermentation', kg_input_initial: 3000 },
+      { ...LOT, id: 'c', bache_code: '27-003', status: 'Ready', kg_input_initial: 9000 },
+    ],
+  }));
+  const ep = r.body.pendientes.produccion.en_proceso;
+  assert.equal(ep.baches, 2, 'el Ready ya no está en proceso');
+  assert.equal(ep.kg_cereza_equivalente, 8000);
+});
+
+test('dice el margen de rotación, y avisa cuando es negativo', async () => {
+  // Meta 35 días; este bache tardó 31.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: 'A', start_date: '2027-01-01' }],
+    shipments: [{ id: 's1', shipment_date: '2027-02-01', status: 'confirmed' }],
+    shipment_lots: [{ shipment_id: 's1', production_lot_id: 'a' }],
+  }));
+  assert.equal(r.body.pendientes.rotacion.margen_dias, 4, '35 − 31');
+});
+
+test('cuenta los listos sin despachar: son riesgo, no inventario quieto', async () => {
+  // Cuando salgan entran al promedio con los días que lleven.
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '27-001', status: 'Ready', kg_dried_output: 500 },
+      { ...LOT, id: 'b', bache_code: '27-002', status: 'Delivered', kg_dried_output: 900 },
+    ],
+    shipments: [{ id: 's1', shipment_date: '2027-02-01', status: 'confirmed' }],
+    shipment_lots: [{ shipment_id: 's1', production_lot_id: 'b' }],
+  }));
+  const sd = r.body.pendientes.rotacion.sin_despachar;
+  assert.equal(sd.baches, 1, 'el despachado no cuenta');
+  assert.equal(sd.kg, 500);
+});
+
+test('un trimestre CERRADO no dice cuántos días quedan', async () => {
+  // "Quedan 0 días" invita a creer que hay algo por hacer hoy.
+  const r = await call(db(), { year: '2020', quarter: '1' });
+  assert.equal(r.body.pendientes.dias_restantes, null);
+  assert.equal(r.body.pendientes.produccion.ritmo_necesario, null);
+});
