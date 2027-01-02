@@ -10,7 +10,7 @@ const { computeYard } = require('./_lib/yard');
 const { computeLotCost } = require('./_lib/lotCosting');
 const { computeInventoryValue } = require('./_lib/inventoryValue');
 const {
-  driedLedger, sumBlendedKg, sumShippedFromPartials, sumHeldFromPartials, round2,
+  driedLedger, sumShippedFromPartials, sumHeldFromPartials, round2,
 } = require('./_lib/lotInventory');
 const { ok, serverErr, methodNotAllowed } = require('./_lib/respond');
 
@@ -78,14 +78,12 @@ exports.handler = requireAuth(['admin'], async (event) => {
     // inventario pero el café sigue en la finca, así que no cuenta.
     const shipped = new Set();
     const shipCodeOf = new Map();
-    const shipStatus = new Map();
     const { data: sl } = await sb.from('shipment_lots').select('shipment_id, production_lot_id');
     const shipIds = [...new Set((sl || []).map((x) => x.shipment_id))];
     if (shipIds.length > 0) {
       const { data: ships } = await sb
         .from('shipments').select('id, shipment_code, status').in('id', shipIds);
       const byId = new Map((ships || []).map((x) => [x.id, x]));
-      for (const sh of ships || []) shipStatus.set(sh.id, sh.status || 'confirmed');
       for (const row of sl || []) {
         const sh = byId.get(row.shipment_id);
         if (sh && (sh.status || 'confirmed') === 'confirmed') {
@@ -111,29 +109,35 @@ exports.handler = requireAuth(['admin'], async (event) => {
       }
     }
 
-    // Despachos de bache ENTERO, por kg, y lo apartado en borradores.
+    // Despachos de bache ENTERO, y lo apartado en borradores.
+    // La columna es kg_dried_shipped, no kg_dried: esa no existe en
+    // shipment_lots y PostgREST devuelve un error, no una columna
+    // vacia. La merma tambien salio del bache.
     const shipWholeKg = new Map();
     const heldWholeKg = new Map();
     {
       const { data, error } = await sb
         .from('shipment_lots')
-        .select('shipment_id, production_lot_id, kg_dried')
+        .select('production_lot_id, kg_dried_shipped, kg_dried_merma, shipments(status)')
         .is('lot_partial_id', null);
       if (error && !isMissingTable(error)) throw new Error(error.message);
       for (const r of data || []) {
-        const sh = (r.shipment_id && shipStatus.get(r.shipment_id)) || 'confirmed';
-        const bucket = sh === 'draft' ? heldWholeKg : shipWholeKg;
-        bucket.set(r.production_lot_id,
-          (bucket.get(r.production_lot_id) || 0) + Number(r.kg_dried || 0));
+        const sh = r.shipments || {};
+        const kg = Number(r.kg_dried_shipped || 0) + Number(r.kg_dried_merma || 0);
+        const bucket = sh.status === 'draft' ? heldWholeKg : shipWholeKg;
+        bucket.set(r.production_lot_id, (bucket.get(r.production_lot_id) || 0) + kg);
       }
     }
 
-    // Los parciales: cada uno sabe lo suyo.
+    // Los parciales, con su vinculo de despacho: sin el embed,
+    // sumShippedFromPartials no ve nada y un despacho hecho por
+    // parciales no se resta.
     const partials = new Map();
     {
       const { data, error } = await sb
         .from('lot_partials')
-        .select('production_lot_id, kg_dried, shipment_lots ( shipment_id, kg_dried )');
+        .select('production_lot_id, kg_dried, '
+          + 'shipment_lots(kg_dried_shipped, shipment_id, shipments(status))');
       if (error && !isMissingTable(error)) throw new Error(error.message);
       for (const r of data || []) {
         const prev = partials.get(r.production_lot_id) || [];
@@ -147,7 +151,7 @@ exports.handler = requireAuth(['admin'], async (event) => {
       const ps = partials.get(l.id) || [];
       const dl = driedLedger({
         kgDriedOutput: Number(l.kg_dried_output || 0),
-        blendedKg: blended.get(l.id) || sumBlendedKg(ps),
+        blendedKg: blended.get(l.id) || 0,
         shippedPartialsKg: sumShippedFromPartials(ps),
         shippedWholeKg: shipWholeKg.get(l.id) || 0,
         heldKg: sumHeldFromPartials(ps) + (heldWholeKg.get(l.id) || 0),

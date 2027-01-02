@@ -216,7 +216,8 @@ test('descuenta lo despachado en PARCIALES', async () => {
     lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
       total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
     lot_partials: [{ id: 'p1', production_lot_id: 'l1', kg_dried: 300,
-      shipment_lots: [{ shipment_id: 'sh1', kg_dried: 300 }] }],
+      shipment_lots: [{ shipment_id: 'sh1', kg_dried_shipped: 300,
+        shipments: { status: 'confirmed' } }] }],
     shipments: [{ id: 'sh1', shipment_code: 'DSP-1', status: 'confirmed' }],
   });
   assert.equal(r.body.terminado.kg, 700);
@@ -232,7 +233,8 @@ test('lo APARTADO en un borrador sigue siendo inventario', async () => {
     lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
       total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
     shipment_lots: [{ shipment_id: 'sh1', production_lot_id: 'l1',
-      kg_dried: 400, lot_partial_id: null }],
+      kg_dried_shipped: 400, lot_partial_id: null,
+      shipments: { status: 'draft' } }],
     shipments: [{ id: 'sh1', shipment_code: 'DSP-1', status: 'draft' }],
   });
   assert.equal(r.body.terminado.kg, 1000, 'el borrador no saca nada');

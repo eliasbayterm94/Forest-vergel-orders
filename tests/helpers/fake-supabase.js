@@ -102,8 +102,9 @@ function createFakeSupabase(tables = {}) {
       this._selectAfter = false;
     }
 
-    select(_cols, opts = {}) {
+    select(cols, opts = {}) {
       this._selectAfter = true;
+      this._cols = cols;
       if (opts.count) this._count = opts.count;
       if (opts.head) this._head = true;
       return this;
@@ -165,6 +166,16 @@ function createFakeSupabase(tables = {}) {
     _exec() {
       if (this.op === 'select') {
         const rows = this._rows();
+        const malas = columnasInventadas(this.table, this._cols, db[this.table]);
+        if (malas.length > 0) {
+          // PostgREST responde con un error, no con una columna vacia.
+          // Sin esto el fake devuelve undefined y la prueba pasa
+          // mientras el endpoint falla con 500 en produccion.
+          return { data: null, error: {
+            code: '42703',
+            message: `column ${this.table}.${malas[0]} does not exist`,
+          } };
+        }
         if (this._head) return { data: null, error: null, count: rows.length };
         if (this._single) {
           const row = rows[0] ?? null;
@@ -246,6 +257,46 @@ function createFakeSupabase(tables = {}) {
     failOnInsert: (t, message) => insertFailures.set(t, message),
     failOnUpdate: (t, message) => updateFailures.set(t, message),
   };
+}
+
+/**
+ * Las columnas de un select que NO EXISTEN en el esquema real.
+ *
+ * El fake devolvia undefined para una columna inexistente y la
+ * prueba pasaba; PostgREST devuelve un error y el endpoint cae con
+ * 500. Dos veces en dos dias se colo un nombre de columna inventado
+ * hasta produccion asi.
+ *
+ * Se valida contra el ESQUEMA, no contra lo sembrado: una fila de
+ * prueba no tiene por que traer todas sus columnas, y exigirlo
+ * rompia 164 pruebas legitimas.
+ *
+ * schema.json sale de correr las migraciones en un Postgres de
+ * verdad. Para regenerarlo: npm run schema:snapshot
+ *
+ * Una tabla que no este en el esquema no se valida: puede ser una
+ * tabla de paso o una que la migracion todavia no creo.
+ *
+ * Los embeds (`rel(a, b)`) se ignoran, porque el fake no los
+ * resuelve de todos modos.
+ */
+const ESQUEMA = require('./schema.json');
+
+function columnasInventadas(tabla, cols, _filas) {
+  const conocidas = ESQUEMA[tabla];
+  if (!cols || cols === '*' || !Array.isArray(conocidas)) return [];
+  // Fuera los embeds: todo lo que venga dentro de parentesis.
+  let plano = String(cols);
+  let antes;
+  do { antes = plano; plano = plano.replace(/[A-Za-z_][\w!]*\s*\([^()]*\)/g, ''); }
+  while (plano !== antes);
+
+  const pedidas = plano.split(',')
+    .map((c) => c.trim().split(':').pop().trim())   // alias:columna
+    .filter((c) => c && c !== '*' && /^[a-z_][a-z0-9_]*$/i.test(c));
+
+  const set = new Set(conocidas);
+  return pedidas.filter((c) => !set.has(c));
 }
 
 module.exports = { createFakeSupabase };

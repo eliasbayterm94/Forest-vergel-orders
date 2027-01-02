@@ -1,6 +1,9 @@
 'use strict';
 
 const { requireAuth } = require('./_lib/auth');
+const {
+  driedLedger, sumShippedFromPartials, sumHeldFromPartials,
+} = require('./_lib/lotInventory');
 const { getSupabase } = require('./_lib/supabase');
 const { ok, badReq, conflict, notFound, serverErr, methodNotAllowed, parseJson } = require('./_lib/respond');
 
@@ -76,30 +79,52 @@ exports.handler = requireAuth(['finca', 'admin'], async (event) => {
     return conflict('Natural solo se mezcla con Natural', 'PROCESS_INCOMPATIBLE');
   }
 
-  // Validar disponibilidad: kg_dried_available = kg_dried_output
-  //   − Σ kg_dried_used previo en mezclas − Σ kg en partials despachados.
+  // ── Validar disponibilidad ────────────────────────────────────
+  // Se usa driedLedger, el mismo de production-lots-list, del export
+  // y del inventario: con el calculo escrito aparte, este guardia se
+  // quedaba atras cada vez que aparecia una forma nueva de sacar
+  // cafe del bache.
   const { data: prevBlendUse } = await sb
     .from('lot_blend_components')
     .select('source_lot_id, kg_dried_used')
     .in('source_lot_id', parentIds);
   const usedByBlend = new Map();
   for (const r of prevBlendUse || []) {
-    usedByBlend.set(r.source_lot_id, (usedByBlend.get(r.source_lot_id) || 0) + Number(r.kg_dried_used || 0));
+    usedByBlend.set(r.source_lot_id,
+      (usedByBlend.get(r.source_lot_id) || 0) + Number(r.kg_dried_used || 0));
   }
-  // Kg seco ya despachado por shipment_lots (whole-lot por kg o
-  // por partial). Antes este bloque consultaba lot_partials.shipment_id
-  // que no existe como columna — ahora vamos por shipment_lots.
-  const { data: shipLinks } = await sb
-    .from('shipment_lots')
-    .select('production_lot_id, kg_dried_shipped, lot_partials(kg_dried)')
-    .in('production_lot_id', parentIds);
-  const usedByPartials = new Map();
-  for (const r of shipLinks || []) {
-    let kgUsed = 0;
-    if (r.kg_dried_shipped != null) kgUsed = Number(r.kg_dried_shipped);
-    else if (r.lot_partials && r.lot_partials.kg_dried != null) kgUsed = Number(r.lot_partials.kg_dried);
-    if (kgUsed > 0) {
-      usedByPartials.set(r.production_lot_id, (usedByPartials.get(r.production_lot_id) || 0) + kgUsed);
+
+  // Despachos de bache ENTERO. Un despacho en BORRADOR aparta pero
+  // no saca el cafe: sigue ahi y se puede mezclar si alcanza.
+  const shipWholeKg = new Map();
+  const heldWholeKg = new Map();
+  {
+    const { data } = await sb
+      .from('shipment_lots')
+      .select('production_lot_id, kg_dried_shipped, kg_dried_merma, shipments(status)')
+      .in('production_lot_id', parentIds)
+      .is('lot_partial_id', null);
+    for (const r of data || []) {
+      const sh = r.shipments || {};
+      const kg = Number(r.kg_dried_shipped || 0) + Number(r.kg_dried_merma || 0);
+      const bucket = sh.status === 'draft' ? heldWholeKg : shipWholeKg;
+      bucket.set(r.production_lot_id, (bucket.get(r.production_lot_id) || 0) + kg);
+    }
+  }
+
+  // Los parciales, con su vinculo: sin el embed de shipments no se
+  // distingue un parcial despachado de uno solo apartado.
+  const partialsOf = new Map();
+  {
+    const { data } = await sb
+      .from('lot_partials')
+      .select('production_lot_id, kg_dried, '
+        + 'shipment_lots(kg_dried_shipped, shipment_id, shipments(status))')
+      .in('production_lot_id', parentIds);
+    for (const r of data || []) {
+      const prev = partialsOf.get(r.production_lot_id) || [];
+      prev.push(r);
+      partialsOf.set(r.production_lot_id, prev);
     }
   }
 
@@ -108,9 +133,15 @@ exports.handler = requireAuth(['finca', 'admin'], async (event) => {
     requestedByLot.set(c.source_lot_id, (requestedByLot.get(c.source_lot_id) || 0) + c.kg_dried_used);
   }
   for (const p of parents) {
-    const available = Number(p.kg_dried_output || 0)
-                      - (usedByBlend.get(p.id) || 0)
-                      - (usedByPartials.get(p.id) || 0);
+    const ps = partialsOf.get(p.id) || [];
+    const dl = driedLedger({
+      kgDriedOutput: Number(p.kg_dried_output || 0),
+      blendedKg: usedByBlend.get(p.id) || 0,
+      shippedPartialsKg: sumShippedFromPartials(ps),
+      shippedWholeKg: shipWholeKg.get(p.id) || 0,
+      heldKg: sumHeldFromPartials(ps) + (heldWholeKg.get(p.id) || 0),
+    });
+    const available = dl.available;
     const requested = requestedByLot.get(p.id) || 0;
     if (requested > available + 0.01) {
       return conflict(
