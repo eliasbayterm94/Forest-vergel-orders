@@ -9,7 +9,7 @@
 // recostear por mucho que se insista. La pantalla lo dice en vez de
 // dejar que alguien choque contra el error.
 
-import { el, clear } from '../ui/el.js';
+import { el, clear, etiquetarFila } from '../ui/el.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { fmtKg2, fmtDate } from '../ui/format.js';
@@ -67,7 +67,8 @@ export async function adminCosteoView() {
       }, [
         el('span', { class: 'c-num', text: String(c.orden) }),
         el('span', { class: 'c-tit' }, [c.titulo, el('small', { class: 'c-det', text: c.detalle })]),
-        el('span', { class: 'c-nb', text: NUM0.format(c.baches) }),
+        el('span', { class: 'c-nb', 'data-label': c.baches === 1 ? 'bache' : 'baches',
+          text: NUM0.format(c.baches) }),
         el('span', { class: 'c-kg', text: kgDe(c) }),
         el('span', { class: 'c-ac' }, [botonCausa(c)]),
       ]);
@@ -164,12 +165,15 @@ export async function adminCosteoView() {
     const filas = c.lotes || [];
 
     const head = ['Bache', 'Estado', 'Entró', 'Seco', 'kg', 'Qué falta', ''];
-    const tabla = el('table', { class: 'w-full border-collapse text-[11.5px]' }, [
+    // responsive-stack: en el telefono cada fila se vuelve una
+    // tarjeta con sus etiquetas, en vez de siete columnas que hay
+    // que arrastrar de lado.
+    const tabla = el('table', { class: 'responsive-stack w-full border-collapse text-[11.5px]' }, [
       el('thead', {}, [el('tr', {}, head.map((h, i) => el('th', {
         class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${i === 4 ? ' text-right' : ''}`,
         text: h,
       })))]),
-      el('tbody', {}, filas.map((l) => filaLote(l, c))),
+      el('tbody', {}, filas.map((l) => etiquetarFila(filaLote(l, c), head))),
     ]);
 
     return [

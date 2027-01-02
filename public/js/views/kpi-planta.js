@@ -17,7 +17,7 @@
 // cuatro trimestres y el clic cambia el detalle sin salir de la
 // vista.
 
-import { el, clear } from '../ui/el.js';
+import { el, clear, etiquetarFila } from '../ui/el.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { fmtKg2, fmtDate } from '../ui/format.js';
@@ -762,7 +762,9 @@ function seccionDetalle(r, estado, reload) {
                 'kg eq.', 'kg seco', 'Días', 'Puntaje', 'Hum.', 'Nivel'];
   const numCols = new Set([5, 6, 7, 8, 9]);
 
-  const tabla = el('table', { class: 'w-full border-collapse text-[11.5px]' }, [
+  // responsive-stack: once columnas no caben en un telefono; en
+  // angosto cada fila se vuelve una tarjeta con sus etiquetas.
+  const tabla = el('table', { class: 'responsive-stack w-full border-collapse text-[11.5px]' }, [
     el('thead', {}, [el('tr', {}, head.map((h, i) => el('th', {
       class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${numCols.has(i) ? ' text-right' : ''}`,
       text: h,
@@ -771,7 +773,7 @@ function seccionDetalle(r, estado, reload) {
       ? [el('tr', {}, [el('td', { colspan: String(head.length),
           class: 'px-2 py-4 text-center text-ink-500 text-[12px]',
           text: 'Ningún bache con ese filtro.' })])]
-      : filas.map((b) => el('tr', { class: 'hover:bg-[#fcfcfa]' }, [
+      : filas.map((b) => etiquetarFila(el('tr', { class: 'hover:bg-[#fcfcfa]' }, [
           td(b.bache_code, 'mono text-[10.5px] text-navy font-medium'),
           td(b.process_type || '—'),
           td(b.start_date ? fmtDate(b.start_date) : '—'),
@@ -783,7 +785,7 @@ function seccionDetalle(r, estado, reload) {
           tdNum(b.score),
           tdNum(b.final_humidity),
           el('td', { class: 'px-2 py-[7px] border-b border-ink-50' }, [pastillaBanda(b.banda)]),
-        ]))),
+        ]), head))),
     filas.length > 0 ? el('tfoot', {}, [el('tr', { class: 'bg-ink-50 font-semibold' }, [
       el('td', { colspan: '5', class: 'eyebrow px-2 py-[7px]',
         text: `Total ${filas.length} ${filas.length === 1 ? 'bache' : 'baches'}` }),

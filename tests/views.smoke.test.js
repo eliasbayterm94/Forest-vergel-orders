@@ -1830,3 +1830,74 @@ test('costeo · sin ninguna tarifa creada, lo avisa arriba', async () => {
     assert.match(node.textContent || '', /no hay ninguna tarifa creada/);
   } finally { CANNED['/api/costing-center'] = prev; }
 });
+
+// ── Las tablas anchas en el teléfono ────────────────────────────
+//
+// Once columnas con scroll lateral son ilegibles en un teléfono. El
+// patrón responsive-stack las vuelve tarjetas, y cada celda necesita
+// el encabezado de SU columna: una etiqueta corrida una posición
+// dice "Seco" sobre la fecha de entrada, que es peor que no decir
+// nada.
+
+/** Cada celda lleva el encabezado de su columna, en orden. */
+function etiquetasCuadran(tabla) {
+  const ths = [...tabla.querySelectorAll('thead th')].map((t) => t.textContent.trim());
+  const filas = [...tabla.querySelectorAll('tbody tr')];
+  assert.ok(filas.length > 0, 'la tabla tiene filas que revisar');
+  for (const tr of filas) {
+    const tds = [...tr.children];
+    if (tds.length === 1 && tds[0].hasAttribute('colspan')) continue;  // fila vacía
+    for (let i = 0; i < tds.length; i++) {
+      if (tds[i].hasAttribute('colspan')) break;
+      assert.equal(tds[i].getAttribute('data-label'), ths[i],
+        `la celda ${i} debe decir "${ths[i]}"`);
+    }
+  }
+}
+
+test('móvil · la tabla del centro de costeo se vuelve tarjetas', async () => {
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const tabla = node.querySelector('table');
+  assert.match(tabla.className, /responsive-stack/);
+  etiquetasCuadran(tabla);
+});
+
+test('móvil · la tabla de calidad se vuelve tarjetas', async () => {
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const tabla = node.querySelector('table');
+  assert.match(tabla.className, /responsive-stack/);
+  etiquetasCuadran(tabla);
+});
+
+test('móvil · la tabla de detalle del KPI se vuelve tarjetas', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const tabla = [...node.querySelectorAll('table')].pop();
+  assert.match(tabla.className, /responsive-stack/);
+  etiquetasCuadran(tabla);
+});
+
+test('móvil · la etiqueta sigue al encabezado cuando se agrega una columna', async () => {
+  // El modo de fallo real: alguien agrega una columna y las
+  // etiquetas quedan corridas una posición, diciendo "Seco" sobre la
+  // fecha de entrada. Por eso se derivan del encabezado.
+  const { el, etiquetarFila } = await import(viewUrl('../ui/el.js'));
+  const tr = el('tr', {}, [el('td', { text: 'a' }), el('td', { text: 'b' }), el('td', { text: 'c' })]);
+  etiquetarFila(tr, ['Uno', 'Dos', 'Tres']);
+  assert.deepEqual([...tr.children].map((c) => c.getAttribute('data-label')),
+    ['Uno', 'Dos', 'Tres']);
+});
+
+test('móvil · una celda con colspan no recibe etiqueta', async () => {
+  // El pie de tabla abarca varias columnas: su etiqueta no
+  // corresponde a ninguna.
+  const { el, etiquetarFila } = await import(viewUrl('../ui/el.js'));
+  const tr = el('tr', {}, [el('td', { colspan: '3', text: 'Total' }), el('td', { text: '9' })]);
+  etiquetarFila(tr, ['Uno', 'Dos', 'Tres', 'Cuatro']);
+  assert.equal(tr.children[0].getAttribute('data-label'), null);
+});

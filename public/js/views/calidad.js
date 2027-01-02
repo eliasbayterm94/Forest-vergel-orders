@@ -12,7 +12,7 @@
 // rechaza la tanda entera y marca las filas. Guardar la mitad
 // dejaría al usuario revisando fila por fila para saber qué quedó.
 
-import { el, clear } from '../ui/el.js';
+import { el, clear, etiquetarFila } from '../ui/el.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { fmtKg2, fmtDate } from '../ui/format.js';
@@ -167,7 +167,9 @@ export async function calidadView({ session } = {}) {
         tr.append();
         tr.setAttribute('title', err);
       }
-      return tr;
+      // Once columnas no caben en un telefono: en angosto cada fila
+      // se vuelve una tarjeta, y cada celda necesita su etiqueta.
+      return etiquetarFila(tr, [...cols, 'Finca', 'Forest · cuenta']);
     });
 
     const errFilas = [];
@@ -176,7 +178,7 @@ export async function calidadView({ session } = {}) {
       if (err) errFilas.push(el('li', { text: `${b.bache_code}: ${err}` }));
     }
 
-    cuerpo.append(el('table', { class: 'w-full border-collapse text-[11.5px]' }, [
+    cuerpo.append(el('table', { class: 'responsive-stack w-full border-collapse text-[11.5px]' }, [
       el('thead', {}, [thead]),
       el('tbody', {}, filas),
     ]));

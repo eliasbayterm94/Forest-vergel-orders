@@ -382,7 +382,8 @@
       .ctrm-req{ color:var(--crit); }
 
       /* ── Topbar (CTRM-style) ── */
-      .ctrm-topbar{ background:var(--navy-dark); position:sticky; top:0; z-index:50; border-bottom:none; }
+      .ctrm-topbar{ background:var(--navy-dark); position:sticky; top:0; z-index:50; border-bottom:none;
+                    padding-top:env(safe-area-inset-top); }
       .ctrm-topbar-logo{ width:36px; height:32px; background:var(--yellow); border-radius:7px; display:inline-flex; align-items:center; justify-content:center; font-family:var(--font-display); font-weight:800; font-size:12px; letter-spacing:0.5px; color:var(--navy-dark); padding:0 2px; }
       .ctrm-topbar-title{ font-family:var(--font-display); font-size:11px; font-weight:700; color:#fff; letter-spacing:var(--ls-eyebrow); text-transform:uppercase; }
       .ctrm-nav-tab{ font-family:var(--font-display); font-size:9px; font-weight:600; color:rgba(255,255,255,.55); padding:11px 16px; border-bottom:2px solid transparent; text-transform:uppercase; letter-spacing:var(--ls-eyebrow); white-space:nowrap; transition:color .15s, border-color .15s; cursor:pointer; }
@@ -421,7 +422,12 @@
       /* Topbar */
       .app-topbar{
         display:flex; align-items:center; gap:10px;
-        padding:10px 14px; min-height:56px;
+        /* El reloj y la bateria del iPhone viven ENCIMA de la pagina:
+           viewport-fit=cover mas black-translucent la dibujan bajo la
+           barra de estado. Sin este inset el menu queda debajo del
+           reloj y no se puede tocar. */
+        padding:calc(10px + env(safe-area-inset-top)) 14px 10px;
+        min-height:56px;
         background:#fff; border-bottom:1px solid var(--sand);
         position:sticky; top:0; z-index:40;
       }
@@ -451,7 +457,15 @@
 
       /* Topbar search */
       .topbar-search{ position:relative; flex:0 1 320px; min-width:0; margin-left:12px; margin-right:12px; }
-      @media (max-width: 640px){ .topbar-search{ flex:1 1 auto; margin:0 8px; } }
+      @media (max-width: 640px){
+        .topbar-search{ flex:1 1 auto; margin:0 8px; }
+        /* En 390 px no caben el titulo, el atajo de teclado y el rol
+           junto al buscador: se encimaban unos sobre otros. El atajo
+           no sirve en un telefono y el titulo lo dice el logo. */
+        .topbar-brand-title{ display:none; }
+        .topbar-help-btn{ display:none; }
+        .app-topbar{ gap:8px; padding-left:10px; padding-right:10px; }
+      }
       .topbar-search-input{
         width:100%; height:32px; padding:0 10px;
         border:1px solid var(--sand); border-radius:8px;
@@ -559,7 +573,7 @@
 
       .sidebar-header{
         display:flex; align-items:center; justify-content:space-between;
-        gap:10px; padding:14px 18px;
+        gap:10px; padding:calc(14px + env(safe-area-inset-top)) 18px 14px;
         border-bottom:1px solid rgba(255,255,255,.06);
         min-height:60px; flex-shrink:0;
       }
@@ -713,6 +727,9 @@
                   cursor:pointer; white-space:nowrap; transition:border-color .12s, background .12s;
                   position:relative; }
       @media (pointer:coarse){
+        /* 42 px se queda corto del minimo de 44 que recomienda Apple,
+           y el de menu es el boton mas usado de la app en telefono. */
+        .topbar-menu-btn{ width:44px; height:44px; }
         .ctrm-chip{ padding:11px 14px; font-size:12px; }
         /* La casilla de "solo pendientes" y demas: 13x13 es imposible de tocar. */
         input[type="checkbox"], input[type="radio"]{ width:22px; height:22px; }
@@ -828,8 +845,23 @@
       .ctrm-causa .c-ac{ text-align:right; }
       .ctrm-dep{ font-family:var(--mono); font-size:9px; color:var(--ink-300); padding:2px 18px 9px 54px; }
       @media (max-width:760px){
-        .ctrm-causa{ grid-template-columns:26px 1fr auto; gap:4px 10px; }
-        .ctrm-causa .c-kg, .ctrm-causa .c-ac{ grid-column:2 / -1; text-align:left; }
+        /* Cinco columnas no caben en 390 px: se encimaban unas sobre
+           otras y el boton tapaba los kg. En vertical cada cosa toma
+           su linea, con el numero de causa como sangria. */
+        .ctrm-causa{
+          display:flex; flex-wrap:wrap; align-items:center;
+          gap:5px 8px; padding:13px 16px;
+        }
+        .ctrm-causa .c-num{ flex:0 0 auto; }
+        .ctrm-causa .c-tit{ flex:1 1 calc(100% - 34px); min-width:0; }
+        .ctrm-causa .c-nb,
+        .ctrm-causa .c-kg{ flex:0 0 auto; text-align:left; }
+        .ctrm-causa .c-nb{ margin-left:34px; }
+        /* Un "3" suelto no dice nada sin el encabezado de la columna. */
+        .ctrm-causa .c-nb::after{ content:' ' attr(data-label); color:var(--ink-500); }
+        .ctrm-causa.is-on .c-nb::after{ color:rgba(255,255,255,.75); }
+        .ctrm-causa .c-kg::before{ content:'· '; color:var(--ink-300); }
+        .ctrm-causa .c-ac{ flex:1 1 100%; margin-left:34px; text-align:left; }
       }
 
       /* ── Panel de "qué falta" ──────────────────────────────────
