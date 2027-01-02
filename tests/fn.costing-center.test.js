@@ -201,3 +201,16 @@ test('solo admin anula', async () => {
   const seed = db({ lot_cost_snapshots: [{ id: 's1', production_lot_id: 'a', voided_at: null }] });
   assert.equal((await post(seed, { production_lot_id: 'a', reason: 'x'.repeat(15) }, 'finca')).status, 403);
 });
+
+test('un bache EXCLUIDO no aparece en el centro de costeo', async () => {
+  // Un registro de prueba sin materia salía como trabajo pendiente.
+  const r = await get(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '26-738', status: 'Drying', kg_input_initial: 100 },
+      { ...LOT, id: 'x', bache_code: '26-9999', status: 'Ready', kg_input_initial: 200,
+        excluded_at: '2027-01-02T00:00:00Z', excluded_reason: 'Registro de prueba' },
+    ],
+  }));
+  assert.equal(r.body.total_sin_costear, 1, 'solo el real');
+  assert.equal(causa(r.body, 'sin_materia').lotes[0].code, '26-738');
+});

@@ -32,7 +32,7 @@ exports.handler = requireAuth(async (event) => {
     const { data: lots, error: lotErr } = await sb
       .from('production_lots')
       .select('id, bache_code, lot_code, status, start_date, ready_date, lot_kind')
-      .neq('status', 'Cancelled')
+      .is('excluded_at', null)
       .order('start_date', { ascending: false });
     if (lotErr) return serverErr('Failed to load lots', lotErr.message);
 
@@ -59,7 +59,7 @@ exports.handler = requireAuth(async (event) => {
       .from('production_lots')
       .select('id, bache_code, lot_code, status, start_date, processing_stage, '
             + 'kg_input_initial, kg_cherry_input, lot_kind, is_blend')
-      .neq('status', 'Cancelled')
+      .is('excluded_at', null)
       .order('start_date', { ascending: false });
     if (lotErr) return serverErr('Failed to load lots', lotErr.message);
 

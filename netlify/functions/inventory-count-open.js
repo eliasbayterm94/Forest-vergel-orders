@@ -49,7 +49,7 @@ exports.handler = requireAuth(['admin'], async (event, _ctx, session) => {
       .from('production_lots')
       .select('id, bache_code, lot_code, blend_code, kg_dried_output, status, lot_kind')
       .in('status', ['Ready', 'Delivered'])
-      .neq('status', 'Cancelled');
+      .is('excluded_at', null);
     if (le) throw new Error(le.message);
     const vivos = (lots || []).filter((l) => (l.lot_kind || 'main') === 'main');
 

@@ -254,3 +254,26 @@ test('un despacho a medias SÍ cuenta: su saldo está de verdad', async () => {
   assert.equal(r.body.bodega.sin_respaldo_kg, 0, 'tiene kg, está respaldado');
   assert.equal(r.body.bodega.debe_quedar_confiable, 60);
 });
+
+// ── Baches excluidos ────────────────────────────────────────────
+
+test('un bache EXCLUIDO no suma en ningún balance', async () => {
+  // Había registros de prueba ensuciando el balance, y las consultas
+  // filtraban por status <> 'Cancelled' — un estado que el CHECK de
+  // la tabla no admite. Seis filtros que no filtraban nada.
+  const seed = db({ production_lots: [
+    LOT('a', '26-700', 400, 100),
+    { ...LOT('x', '26-9999', 400, 200), excluded_at: '2027-01-02T00:00:00Z',
+      excluded_reason: 'Registro de prueba' },
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.bodega.producido, 100, 'solo el real');
+  assert.equal(r.body.bodega.debe_quedar, 100);
+  assert.equal(r.body.secado.baches, 1, 'ni en el de secado');
+});
+
+test('un bache normal NO se excluye solo', async () => {
+  const seed = db({ production_lots: [LOT('a', '26-700', 400, 100)] });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.producido, 100);
+});

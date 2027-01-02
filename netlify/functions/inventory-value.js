@@ -61,7 +61,7 @@ exports.handler = requireAuth(['admin'], async (event) => {
     const { data: lots, error: lotErr } = await sb
       .from('production_lots')
       .select('id, bache_code, lot_code, blend_code, status, lot_kind, is_blend, kg_input_initial, kg_dried_output')
-      .neq('status', 'Cancelled');
+      .is('excluded_at', null);
     if (lotErr) return serverErr('Failed to load lots', lotErr.message);
     const allLots = lots || [];
     const codeOf = (l) => l.bache_code || l.blend_code || l.lot_code || l.id;

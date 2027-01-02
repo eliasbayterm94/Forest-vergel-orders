@@ -70,7 +70,7 @@ exports.handler = requireAuth(['admin'], async (event) => {
       .from('production_lots')
       .select('id, bache_code, lot_code, blend_code, status, lot_kind, is_blend, '
         + 'process_type, processing_stage, kg_input_initial, kg_dried_output, ready_date')
-      .neq('status', 'Cancelled');
+      .is('excluded_at', null);
     if (le) throw new Error(le.message);
     const principales = (lots || []).filter((l) => (l.lot_kind || 'main') === 'main');
 

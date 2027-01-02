@@ -53,7 +53,7 @@ exports.handler = requireAuth(['admin'], async (event) => {
       .from('production_lots')
       .select('id, bache_code, lot_code, blend_code, status, lot_kind, is_blend, '
         + 'kg_input_initial, kg_dried_output, start_date, ready_date, processing_stage')
-      .neq('status', 'Cancelled');
+      .is('excluded_at', null);
     if (le) throw new Error(le.message);
     const todos = (lots || []).filter((l) => (l.lot_kind || 'main') === 'main');
 
