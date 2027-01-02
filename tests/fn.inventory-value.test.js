@@ -273,3 +273,27 @@ test('sin salidas, el bache entero sigue siendo inventario', async () => {
   assert.equal(r.body.terminado.kg, 1000);
   assert.equal(r.body.terminado.total_cop, 10000000);
 });
+
+test('el café COMPRADO se valora: no cae en "sin materia"', async () => {
+  // listAllDraws no pedia purchase_cost_per_kg, asi que
+  // entryCostPerKg lanzaba para toda materia comprada y el catch lo
+  // reportaba como "sin materia registrada" — que es otra cosa.
+  // Resultado: todo el cafe comprado valia CERO en el inventario.
+  setFake(fixture());
+  const r = parseRes(await inv(getAs('admin')));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.uncostable_in_process.length, 0, 'el bache comprado SÍ se valora');
+  // 600 kg a 4.000 = 2.400.000 de compra, mas T1.
+  assert.ok(r.body.en_proceso.frozen_cop >= 2400000,
+    `la compra debe estar ahi, no en cero: ${r.body.en_proceso.frozen_cop}`);
+});
+
+test('cuando de verdad no se puede valorar, dice POR QUÉ', async () => {
+  // "Sin materia registrada" dicho de todos escondia que el problema
+  // era otro, y nos mando a buscar al lado equivocado.
+  setFake(fixture({ lot_input_sources: [] }));
+  const r = parseRes(await inv(getAs('admin')));
+  const al = r.body.alerts.find((a) => a.kind === 'uncostable_in_process');
+  assert.match(al.message, /sin materia registrada/);
+  assert.equal(r.body.uncostable_in_process[0].motivo, 'sin materia registrada');
+});

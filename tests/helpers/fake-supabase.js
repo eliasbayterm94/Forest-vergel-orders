@@ -165,7 +165,7 @@ function createFakeSupabase(tables = {}) {
 
     _exec() {
       if (this.op === 'select') {
-        const rows = this._rows();
+        const rows = proyectar(this._rows(), this._cols);
         const malas = columnasInventadas(this.table, this._cols, db[this.table]);
         if (malas.length > 0) {
           // PostgREST responde con un error, no con una columna vacia.
@@ -282,18 +282,57 @@ function createFakeSupabase(tables = {}) {
  */
 const ESQUEMA = require('./schema.json');
 
-function columnasInventadas(tabla, cols, _filas) {
-  const conocidas = ESQUEMA[tabla];
-  if (!cols || cols === '*' || !Array.isArray(conocidas)) return [];
-  // Fuera los embeds: todo lo que venga dentro de parentesis.
+/**
+ * Devuelve SOLO las columnas pedidas, como PostgREST.
+ *
+ * El fake devolvia la fila entera aunque el select no pidiera la
+ * columna, asi que un endpoint que se OLVIDABA de pedir una columna
+ * funcionaba en las pruebas y fallaba en produccion. Paso tres veces
+ * en un dia; la ultima dejo sin valorar todo el cafe comprado,
+ * porque purchase_cost_per_kg no se pedia y el costeo reventaba.
+ *
+ * Los embeds (`rel(a, b)`) se dejan pasar enteros: el fake no los
+ * resuelve, se siembran ya embebidos.
+ */
+function proyectar(filas, cols) {
+  if (!cols || cols === '*' || !Array.isArray(filas)) return filas;
+  const plano = sinEmbeds(cols);
+  if (plano.includes('*')) return filas;
+
+  const pedidas = listaDeColumnas(plano);
+  if (pedidas.length === 0) return filas;
+  // Los nombres de los embeds: sus objetos se conservan.
+  const embeds = [...String(cols).matchAll(/([A-Za-z_][\w]*)\s*(?:!\w+)?\s*\(/g)]
+    .map((m) => m[1]);
+  const conservar = new Set([...pedidas, ...embeds]);
+
+  return filas.map((f) => {
+    const out = {};
+    for (const k of Object.keys(f)) if (conservar.has(k)) out[k] = f[k];
+    return out;
+  });
+}
+
+/** Quita los embeds de una lista de columnas. */
+function sinEmbeds(cols) {
   let plano = String(cols);
   let antes;
   do { antes = plano; plano = plano.replace(/[A-Za-z_][\w!]*\s*\([^()]*\)/g, ''); }
   while (plano !== antes);
+  return plano;
+}
 
-  const pedidas = plano.split(',')
-    .map((c) => c.trim().split(':').pop().trim())   // alias:columna
+/** Los nombres de columna de una lista ya sin embeds. */
+function listaDeColumnas(plano) {
+  return plano.split(',')
+    .map((c) => c.trim().split(':').pop().trim())
     .filter((c) => c && c !== '*' && /^[a-z_][a-z0-9_]*$/i.test(c));
+}
+
+function columnasInventadas(tabla, cols, _filas) {
+  const conocidas = ESQUEMA[tabla];
+  if (!cols || cols === '*' || !Array.isArray(conocidas)) return [];
+  const pedidas = listaDeColumnas(sinEmbeds(cols));
 
   const set = new Set(conocidas);
   return pedidas.filter((c) => !set.has(c));

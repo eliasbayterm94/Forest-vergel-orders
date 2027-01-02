@@ -178,9 +178,11 @@ function computeInventoryValue({
   if (uncostable.length > 0) {
     alerts.push({
       kind: 'uncostable_in_process',
-      message: `${uncostable.length} bache(s) en proceso no se pueden valorar porque no tienen `
-             + `registrado de dónde salió la materia: ${uncostable.map((l) => l.code).join(', ')}. `
-             + 'Sus kg SI cuentan en el inventario; su valor no.',
+      // Cada uno con SU motivo: decir "no tienen materia registrada"
+      // de todos escondia que el problema era otro.
+      message: `${uncostable.length} bache(s) en proceso no se pueden valorar: `
+             + uncostable.map((l) => `${l.code} (${l.motivo || 'sin materia registrada'})`).join(', ')
+             + '. Sus kg SI cuentan en el inventario; su valor no.',
     });
   }
   if (unclosed.length > 0) {

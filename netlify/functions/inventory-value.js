@@ -207,7 +207,10 @@ exports.handler = requireAuth(['admin'], async (event) => {
         // tampoco se puede estimar T1/T2. Se nombra en vez de contarlo
         // en cero.
         if (srcs.length === 0 || !params) {
-          inProcess.push({ code, status: l.status, kg: Number(l.kg_input_initial || 0), uncostable: true });
+          inProcess.push({
+            code, status: l.status, kg: Number(l.kg_input_initial || 0), uncostable: true,
+            motivo: srcs.length === 0 ? 'sin materia registrada' : 'sin tarifa vigente',
+          });
           continue;
         }
         try {
@@ -227,7 +230,13 @@ exports.handler = requireAuth(['admin'], async (event) => {
             estimated_cop: Number(c.t1_cost_cop || 0) + Number(c.t2_cost_cop || 0),
           });
         } catch (e) {
-          inProcess.push({ code, status: l.status, kg: Number(l.kg_input_initial || 0), uncostable: true });
+          // El motivo REAL, no "sin materia": durante meses un
+          // purchase_cost_per_kg que no se leia tiraba por aca y se
+          // reportaba como si al bache le faltara el origen.
+          inProcess.push({
+            code, status: l.status, kg: Number(l.kg_input_initial || 0), uncostable: true,
+            motivo: e.message,
+          });
         }
         continue;
       }

@@ -194,7 +194,13 @@ async function getLotInputSources(sb, lotId) {
 async function listAllDraws(sb) {
   const { data, error } = await sb
     .from('lot_input_sources')
-    .select('id, production_lot_id, reception_id, pool_key, kg, entry_stage, cost_basis, drawn_at');
+    // purchase_cost_per_kg NO es opcional: entryCostPerKg LANZA sin
+    // ella para la materia comprada. Sin esta columna, todo bache
+    // que consumio cafe comprado reventaba el costeo y caia en el
+    // catch de quien llamara — que lo reportaba como "sin materia
+    // registrada", que es otra cosa.
+    .select('id, production_lot_id, reception_id, pool_key, kg, entry_stage, '
+      + 'cost_basis, purchase_cost_per_kg, drawn_at');
   if (error) {
     if (isMissingTable(error)) return { draws: [], table_missing: true };
     throw new Error(`Draws lookup failed: ${error.message}`);
