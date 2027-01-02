@@ -121,18 +121,27 @@ test('inventario: un despacho en BORRADOR no saca el café de la casa', async ()
   assert.equal(r.body.despachado.total_cop, 0);
 });
 
-test('inventario: un bache en proceso sin materia se nombra, no se cuenta', async () => {
+test('un bache en proceso sin materia SÍ cuenta sus kg, pero no su valor', async () => {
+  // Los kg son un hecho fisico; lo que no se puede saber sin materia
+  // registrada es la plata. Dejarlos fuera hacia que la pantalla
+  // dijera 131 kg en proceso cuando en planta habia toneladas.
   setFake(fixture({ lot_input_sources: [] }));
   const r = parseRes(await inv(getAs('admin')));
-  assert.equal(r.body.en_proceso.count, 0);
-  assert.equal(r.body.uncostable_in_process.length, 1);
+  assert.equal(r.body.en_proceso.count, 1, 'el bache cuenta');
+  assert.equal(r.body.en_proceso.kg, 600, 'y sus kg también');
+  assert.equal(r.body.en_proceso.total_cop, 0, 'pero no suma plata');
+  assert.equal(r.body.en_proceso.kg_sin_valorar, 600, 'y se dice cuántos kg son');
+  assert.equal(r.body.uncostable_in_process.length, 1, 'se sigue nombrando');
   assert.ok(r.body.alerts.some((a) => a.kind === 'uncostable_in_process'));
 });
 
-test('inventario: un terminado sin costo cerrado se nombra y no suma', async () => {
+test('un terminado sin costo cerrado SÍ cuenta sus kg, pero no su valor', async () => {
+  // El cafe esta en bodega aunque todavia no se sepa cuanto costo.
   setFake(fixture({ lot_cost_snapshots: [] }));
   const r = parseRes(await inv(getAs('admin')));
-  assert.equal(r.body.terminado.total_cop, 0);
+  assert.equal(r.body.terminado.total_cop, 0, 'sin valor');
+  assert.equal(r.body.terminado.kg, 200, 'pero con kg');
+  assert.equal(r.body.terminado.kg_sin_valorar, 200);
   assert.equal(r.body.despachado.total_cop, 0);
   assert.equal(r.body.finished_uncosted.length, 2);
   assert.ok(r.body.alerts.some((a) => a.kind === 'finished_uncosted'));
@@ -155,7 +164,9 @@ test('inventario: sin tarifa no se inventa la estimación', async () => {
   setFake(fixture({ costing_parameters: [] }));
   const r = parseRes(await inv(getAs('admin')));
   assert.equal(r.body.tariff, null);
-  assert.equal(r.body.en_proceso.count, 0);
+  // Sin tarifa no hay con que estimar T1/T2, pero los kg siguen ahi.
+  assert.equal(r.body.en_proceso.count, 1);
+  assert.equal(r.body.en_proceso.total_cop, 0, 'no se inventa la estimación');
   assert.equal(r.body.uncostable_in_process.length, 1);
 });
 

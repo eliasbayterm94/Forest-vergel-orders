@@ -75,17 +75,24 @@ test('inventario: la cereza propia en patio NO se valora en cero', () => {
   assert.match(al.message, /no suman pesos/);
 });
 
-test('inventario: un bache en proceso sin materia registrada se nombra, no se valora', () => {
+test('un bache en proceso sin materia cuenta sus KG, pero no su valor', () => {
+  // Los kg son un hecho fisico: el cafe esta en la planta. Lo que no
+  // se puede saber sin materia registrada es cuanto costo. Dejarlos
+  // fuera hacia que la pantalla mostrara una fraccion de lo que hay.
   const v = computeInventoryValue({
     inProcess: [
       { code: '26-100', kg: 1000, frozen_cop: 3800000, estimated_cop: 630000 },
       { code: '26-999', kg: 500, uncostable: true },
     ],
   });
-  assert.equal(v.en_proceso.count, 1, 'el que no se puede valorar no entra');
-  assert.equal(v.uncostable_in_process.length, 1);
+  assert.equal(v.en_proceso.count, 2, 'los dos cuentan');
+  assert.equal(v.en_proceso.kg, 1500, 'y sus kg se suman');
+  assert.equal(v.en_proceso.total_cop, 4430000, 'pero el sin valorar no suma plata');
+  assert.equal(v.en_proceso.kg_sin_valorar, 500, 'y se dice cuántos kg son');
+  assert.equal(v.uncostable_in_process.length, 1, 'se sigue nombrando');
   const al = v.alerts.find((a) => a.kind === 'uncostable_in_process');
   assert.match(al.message, /26-999/);
+  assert.match(al.message, /kg SI cuentan/, 'la alerta lo aclara');
 });
 
 test('inventario: un terminado SIN costo cerrado se nombra y no suma', () => {

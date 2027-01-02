@@ -229,7 +229,11 @@ exports.handler = requireAuth(['admin'], async (event) => {
       // Terminado o despachado pero sin costo cerrado: suele faltar la
       // tarifa o la materia. No suma, pero se nombra.
       if (l.status === 'Ready' || l.status === 'Delivered') {
-        unclosed.push({ code, kg: enBodega(l) });
+        unclosed.push({
+          code,
+          kg: enBodega(l),
+          shipped: shipped.has(l.id) || l.status === 'Delivered',
+        });
       }
     }
 

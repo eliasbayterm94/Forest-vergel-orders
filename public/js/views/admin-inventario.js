@@ -68,6 +68,13 @@ export async function adminInventarioView() {
             ? el('p', { class: 'text-[10px] text-ink-500 font-mono',
                 text: `congelado ${cop(b.frozen_cop)} · estimado ${cop(b.estimated_cop)}` })
             : null,
+          // Los kg que cuentan pero no se pueden valorar. Sin esta
+          // linea el valor se lee bajo sin explicacion: parece que
+          // el cafe vale poco, no que no se sabe cuanto vale.
+          Number(b.kg_sin_valorar) > 0
+            ? el('p', { class: 'text-[10px] text-warn font-mono',
+                text: `${fmtKg2(b.kg_sin_valorar)} sin valorar: falta la materia o la tarifa` })
+            : null,
           el('p', { class: 'text-[10px] text-ink-300', text: s.hint }),
         ]);
       }),

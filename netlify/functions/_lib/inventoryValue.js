@@ -98,17 +98,30 @@ function computeInventoryValue({
   };
 
   // ── En proceso ─────────────────────────────────────────────────────
+  // Los KG son un hecho fisico y se cuentan siempre; lo que no se
+  // puede saber sin materia registrada es la PLATA. Dejarlos fuera
+  // hacia que la pantalla dijera 131 kg en proceso cuando en planta
+  // habia cincuenta toneladas.
   const enProceso = emptyBucket();
   const uncostable = [];
   for (const l of inProcess) {
-    if (l.uncostable) { uncostable.push(l); continue; }
+    const kg = round2(Number(l.kg) || 0);
+    if (l.uncostable) {
+      uncostable.push(l);
+      addTo(enProceso, {
+        kind: 'lot', code: l.code, status: l.status, kg,
+        frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true,
+      });
+      continue;
+    }
     addTo(enProceso, {
-      kind: 'lot', code: l.code, status: l.status, kg: round2(Number(l.kg) || 0),
+      kind: 'lot', code: l.code, status: l.status, kg,
       frozen_cop: round2(Number(l.frozen_cop) || 0),
       estimated_cop: round2(Number(l.estimated_cop) || 0),
       total_cop: round2((Number(l.frozen_cop) || 0) + (Number(l.estimated_cop) || 0)),
     });
   }
+  enProceso.kg_sin_valorar = round2(uncostable.reduce((t, l) => t + (Number(l.kg) || 0), 0));
 
   // ── Terminado y despachado ─────────────────────────────────────────
   // Con el costo cerrado: todo congelado, nada estimado.
@@ -123,6 +136,18 @@ function computeInventoryValue({
     };
     addTo(l.shipped ? despachado : terminado, item);
   }
+  // Los terminados SIN costo cerrado: mismo criterio. El cafe esta
+  // en bodega aunque todavia no se sepa cuanto costo.
+  for (const l of unclosed) {
+    addTo(l.shipped ? despachado : terminado, {
+      kind: 'lot', code: l.code, kg: round2(Number(l.kg) || 0),
+      frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true,
+    });
+  }
+  terminado.kg_sin_valorar = round2(unclosed
+    .filter((l) => !l.shipped).reduce((t, l) => t + (Number(l.kg) || 0), 0));
+  despachado.kg_sin_valorar = round2(unclosed
+    .filter((l) => l.shipped).reduce((t, l) => t + (Number(l.kg) || 0), 0));
 
   // El inventario es lo que todavía está en la casa. Lo despachado ya
   // salió: es costo de ventas, no inventario, y sumarlo daría una cifra
@@ -149,14 +174,16 @@ function computeInventoryValue({
     alerts.push({
       kind: 'uncostable_in_process',
       message: `${uncostable.length} bache(s) en proceso no se pueden valorar porque no tienen `
-             + `registrado de dónde salió la materia: ${uncostable.map((l) => l.code).join(', ')}.`,
+             + `registrado de dónde salió la materia: ${uncostable.map((l) => l.code).join(', ')}. `
+             + 'Sus kg SI cuentan en el inventario; su valor no.',
     });
   }
   if (unclosed.length > 0) {
     alerts.push({
       kind: 'finished_uncosted',
       message: `${unclosed.length} bache(s) terminados no tienen el costo cerrado, así que no suman: `
-             + `${unclosed.map((l) => l.code).join(', ')}. Suele faltar la tarifa o la materia.`,
+             + `${unclosed.map((l) => l.code).join(', ')}. Suele faltar la tarifa o la materia. `
+             + 'Sus kg SI cuentan en el inventario; su valor no.',
     });
   }
   if (enProceso.estimated_cop > 0) {

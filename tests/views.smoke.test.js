@@ -241,7 +241,8 @@ const CANNED = {
     tariff: { effective_from: '2026-01-01', t1_per_kg_net: 630, t2_per_kg_own_net: 6000 },
     sin_procesar: { kg: 400, frozen_cop: 1600000, estimated_cop: 0, total_cop: 1600000, count: 1,
       items: [{ kind: 'reception', code: 'REC-0001', kg: 400, total_cop: 1600000, estimated_cop: 0 }] },
-    en_proceso: { kg: 600, frozen_cop: 2400000, estimated_cop: 378000, total_cop: 2778000, count: 1,
+    en_proceso: { kg: 1600, frozen_cop: 2400000, estimated_cop: 378000, total_cop: 2778000, count: 2,
+      kg_sin_valorar: 1000,
       items: [{ kind: 'lot', code: '26-100', status: 'Drying', kg: 600, total_cop: 2778000,
                 estimated_cop: 378000 }] },
     terminado: { kg: 200, frozen_cop: 4430000, estimated_cop: 0, total_cop: 4430000, count: 1,
@@ -1618,4 +1619,15 @@ test('calidad · un bache sin variedad muestra un guion, no vacío', async () =>
   const filas = [...node.querySelectorAll('tbody tr')];
   const f706 = filas.find((t) => /26-706/.test(t.textContent));
   assert.equal(f706.children[1].textContent, '—', 'la celda de variedad');
+});
+
+test('admin-inventario · los kg sin valorar se dicen, no se esconden', async () => {
+  // Sin esa línea el valor se lee bajo sin explicación: parece que
+  // el café vale poco, no que no se sabe cuánto vale.
+  const mod = await import(viewUrl('admin-inventario.js'));
+  const node = await mod.adminInventarioView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /1\.000,00 kg sin valorar/);
+  assert.match(txt, /falta la materia o la tarifa/);
 });
