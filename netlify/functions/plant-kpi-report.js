@@ -6,7 +6,7 @@ const { ok, badReq, serverErr, methodNotAllowed } = require('./_lib/respond');
 const { isMissingTable } = require('./_lib/costingData');
 const {
   cherryEquivalent, productionScore, rotationScore,
-  qualityScore, humidityPenalty, num,
+  qualityScore, humidityPenalty, bonusSalaries, num,
 } = require('./_lib/plantKpi');
 
 /**
@@ -133,13 +133,19 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
                       kg_cereza_equivalente: r.produccion.kg_cereza_equivalente },
         rotacion: { pct: r.rotacion.pct, cumple: r.rotacion.cumple,
                     dias_promedio: r.rotacion.dias_promedio, baches: r.rotacion.baches },
-        calidad: { nivel: r.calidad.nivel_alcanzado },
+        calidad: { nivel: r.premio.nivel, etiqueta: r.premio.nivel_etiqueta,
+                   sin_medir: r.premio.sin_calidad_medida },
+        premio: r.premio,
       };
     });
     const conBono = trimestres.filter((t) => t.bono !== null);
     const bonoAnual = conBono.length > 0
       ? round2(conBono.reduce((s, t) => s + t.bono, 0) / conBono.length)
       : null;
+    // Lo que de verdad se gana en el año son los salarios SUMADOS,
+    // no el promedio de porcentajes: un trimestre sin nivel aporta
+    // cero por mucho que su cumplimiento diga 40 %.
+    const salariosAnual = round2(trimestres.reduce((s, t) => s + (t.premio?.salarios || 0), 0));
 
     // El AÑO entero, aunque el periodo elegido sea un trimestre: es
     // el numero con el que se cierra, y sumarlo a mano desde cuatro
@@ -177,12 +183,13 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
             aviso: 'La meta es del total y no se recorta con el filtro: '
                  + 'el % contra meta deja de ser el del bono.' }
         : null,
-      anio: { trimestres, bono_promedio: bonoAnual, ...resumenAnual },
+      anio: { trimestres, bono_promedio: bonoAnual, salarios: salariosAnual, ...resumenAnual },
       meta: sel.meta,
       produccion: sel.produccion,
       rotacion: sel.rotacion,
       calidad: sel.calidad,
       bono: sel.bono,
+      premio: sel.premio,
       baches: sel.baches,
     });
   } catch (e) {
@@ -272,16 +279,16 @@ function periodo(ctx, meses, { detalle = false } = {}) {
   const humedad = humidityPenalty(paraCalidad);
   const calidad = { ...qualityScore(paraCalidad, { humidityPenalty: humedad.castigo }), humedad };
 
-  // ── El bono: produccion pesa 60, rotacion 40 ──
-  // `cumple` son PUNTOS de 0 a 100, no un si/no: un 50 proporcional
-  // paga la mitad de su peso, no el peso entero. Tratarlo como
-  // booleano pagaria de mas en todo el tramo proporcional.
-  const pts = (v) => (v === null || !Number.isFinite(Number(v)) ? 0 : Number(v) / 100);
+  // ── El bono, EN SALARIOS ──
+  // La calidad no suma: define cuantos salarios hay en juego.
+  // Produccion y rotacion dicen que fraccion se gana. Sin nivel, el
+  // bono es CERO por mucho que se haya producido.
+  const premio = bonusSalaries({ produccion, rotacion, calidad });
   const bono = (produccion.cumple === null && rotacion.cumple === null)
     ? null
-    : round2(pts(produccion.cumple) * 60 + pts(rotacion.cumple) * 40);
+    : premio.pct_cumplimiento;
 
-  const out = { desde: from, hasta: to, meta, produccion, rotacion, calidad, bono };
+  const out = { desde: from, hasta: to, meta, produccion, rotacion, calidad, bono, premio };
 
   if (detalle) {
     // Una fila por bache que toque CUALQUIERA de los tres: entro,

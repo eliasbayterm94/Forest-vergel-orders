@@ -86,11 +86,21 @@ function rotationScore(daysAvg, daysTarget, zeroAt = 40) {
  * lo que nadie cató mezclaría "malo" con "sin medir", y son cosas
  * distintas.
  */
+// `salarios` es el BONO BASE que pone en juego cada nivel. La
+// calidad no suma al bono: define cuanto hay para ganar. Produccion
+// y rotacion dicen que FRACCION de esa base se gana.
+//
+// Sin nivel no hay base, y el bono es CERO por mucho que se haya
+// producido. Es la regla que mas mueve el resultado y la que el
+// tablero no reflejaba.
+//
+// El ultimo no es un nivel: es un premio aparte, plano, que se suma
+// completo si se logra — no se multiplica por el cumplimiento.
 const QUALITY_LEVELS = [
-  { nivel: 1, minScore: 86, minShare: 80, etiqueta: 'Nivel 1' },
-  { nivel: 2, minScore: 87, minShare: 60, etiqueta: 'Nivel 2' },
-  { nivel: 3, minScore: 88, minShare: 20, etiqueta: 'Nivel 3' },
-  { nivel: 4, minScore: 90, minShare: 10, etiqueta: 'Bono adicional' },
+  { nivel: 1, minScore: 86, minShare: 80, etiqueta: 'Nivel 1', salarios: 1 },
+  { nivel: 2, minScore: 87, minShare: 60, etiqueta: 'Nivel 2', salarios: 2 },
+  { nivel: 3, minScore: 88, minShare: 20, etiqueta: 'Nivel 3', salarios: 3 },
+  { nivel: 4, minScore: 90, minShare: 10, etiqueta: 'Bono adicional', salarios: 0, extra: 1.5 },
 ];
 
 function qualityScore(lots, { humidityPenalty = 0 } = {}) {
@@ -189,6 +199,49 @@ function humidityPenalty(lots) {
  * humedad medida como si tuviera 0 % — fuera de rango, castigando a
  * la planta por un dato que nadie tomó.
  */
+/**
+ * El bono del trimestre, EN SALARIOS.
+ *
+ *   salarios = (produccion x 0,60 + rotacion x 0,40) x salarios del nivel
+ *              + 1,5 si se logro el bono adicional (plano)
+ *
+ * `cumple` de produccion y rotacion son PUNTOS de 0 a 100, no un
+ * si/no: un 95 proporcional paga el 95% de su peso.
+ *
+ * Devuelve tambien `pct_cumplimiento`, que es lo que el tablero
+ * venia mostrando como "el bono". No lo era: era la fraccion que se
+ * gana de una base que puede ser cero.
+ */
+function bonusSalaries({ produccion, rotacion, calidad }) {
+  const pts = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? 0 : Number(v) / 100);
+  const pct = r2(pts(produccion && produccion.cumple) * 60 + pts(rotacion && rotacion.cumple) * 40);
+
+  const niveles = (calidad && calidad.niveles) || [];
+  // El nivel alcanzado es el MAS ALTO que cumple, y los niveles son
+  // acumulativos: llegar a Nivel 3 pone 3 salarios en juego.
+  const alcanzado = [...niveles]
+    .filter((n) => n.cumple && n.salarios > 0)
+    .sort((a, b) => b.nivel - a.nivel)[0] || null;
+  const base = alcanzado ? alcanzado.salarios : 0;
+
+  const adicional = niveles.find((n) => n.extra && n.cumple) || null;
+  const extra = adicional ? adicional.extra : 0;
+
+  // Sin volumen catado no se puede decir que la calidad fallo: no se
+  // midio. Es distinto de "se midio y no alcanzo".
+  const sinMedir = !calidad || !(calidad.kg_con_puntaje > 0);
+
+  return {
+    pct_cumplimiento: pct,
+    nivel: alcanzado ? alcanzado.nivel : null,
+    nivel_etiqueta: alcanzado ? alcanzado.etiqueta : (sinMedir ? null : 'ninguno'),
+    salarios_base: base,
+    bono_adicional: extra,
+    salarios: r2((pct / 100) * base + extra),
+    sin_calidad_medida: sinMedir,
+  };
+}
+
 function num(v) {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
@@ -198,6 +251,7 @@ function num(v) {
 function r2(n) { return Math.round(Number(n) * 100) / 100; }
 
 module.exports = {
+  bonusSalaries,
   num,
   STAGE_WEIGHT, DEFAULT_STAGE, QUALITY_LEVELS,
   HUMIDITY_MIN, HUMIDITY_MAX,

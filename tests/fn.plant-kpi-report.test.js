@@ -427,3 +427,49 @@ test('el resumen dice cuantos trimestres pagaron produccion', async () => {
   }));
   assert.equal(r.body.anio.trimestres_que_pagaron_produccion, 1);
 });
+
+// ── El bono en salarios ─────────────────────────────────────────
+
+test('sin nivel de calidad el trimestre paga CERO salarios', async () => {
+  // Aunque producción cumpla al 100 %: el nivel define cuántos
+  // salarios hay en juego, y sin nivel no hay base.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 300000 }],
+  }));
+  assert.equal(r.body.produccion.cumple, 100);
+  assert.equal(r.body.premio.pct_cumplimiento, 60, 'el cumplimiento sí es 60');
+  assert.equal(r.body.premio.salarios, 0, 'pero no se gana nada');
+  assert.equal(r.body.premio.sin_calidad_medida, true, 'acá ni siquiera se midió');
+});
+
+test('con Nivel 1 alcanzado, el cumplimiento se vuelve salarios', async () => {
+  // Un solo bache catado en 87: el 100 % del volumen está sobre 86,
+  // así que Nivel 1 cumple (pide 80 %).
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 300000 }],
+    lot_quality_scores: [
+      { id: 'q1', production_lot_id: 'a', source: 'forest', score: 87, lot_partial_id: null },
+    ],
+  }));
+  assert.equal(r.body.premio.nivel, 2, '100 % sobre 87 también cumple Nivel 2');
+  assert.equal(r.body.premio.salarios_base, 2);
+  assert.equal(r.body.premio.salarios, 1.2, '60 % de 2 salarios');
+});
+
+test('la franja del año lleva el nivel de cada trimestre', async () => {
+  const r = await call(db());
+  for (const t of r.body.anio.trimestres) {
+    assert.ok('premio' in t, `Q${t.quarter} sin premio`);
+    assert.ok('sin_medir' in t.calidad);
+  }
+});
+
+test('el año suma SALARIOS, no promedia porcentajes', async () => {
+  // Un trimestre sin nivel aporta cero por mucho que su
+  // cumplimiento diga 40 %.
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 300000 }],
+  }));
+  assert.equal(r.body.anio.salarios, 0, 'ningún trimestre alcanzó nivel');
+  assert.ok(r.body.anio.bono_promedio > 0, 'pero el cumplimiento promedio no es cero');
+});

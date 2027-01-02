@@ -141,25 +141,29 @@ const CANNED = {
     ], humedad: { pct_fuera: 4, kg_fuera: 40, kg_medidos: 1000, kg_humedo: 40,
                   kg_seco: 0, pct_humedo: 4, pct_seco: 0, castigo: 2 } },
     bono: 40,
+    premio: { pct_cumplimiento: 40, nivel: 1, nivel_etiqueta: 'Nivel 1',
+              salarios_base: 1, bono_adicional: 0, salarios: 0.4,
+              sin_calidad_medida: false },
     anio: {
       bono_promedio: 44.8,
       meta: { kg_cherry_equivalent: 3003000, rotation_days: 30, meses_con_meta: 12 },
       produccion: { kg_cereza_equivalente: 2479418, pct: 82.6, cumple: 0, falta: 523582 },
       rotacion: { dias_promedio: 29.1, pct: 100, cumple: 100, baches: 269 },
       trimestres_que_pagaron_produccion: 1,
+      salarios: 0.4,
       trimestres: [
         { quarter: 1, bono: 60, meta: { kg_cherry_equivalent: 330000, rotation_days: 40 },
           produccion: { pct: 158.1, cumple: 100, kg_cereza_equivalente: 521818 },
-          rotacion: { pct: null, cumple: null, dias_promedio: null, baches: 0 }, calidad: { nivel: null } },
+          rotacion: { pct: null, cumple: null, dias_promedio: null, baches: 0 }, calidad: { nivel: null, etiqueta: null, sin_medir: true }, premio: { nivel: null, nivel_etiqueta: null, salarios_base: 0, salarios: 0, sin_calidad_medida: true, pct_cumplimiento: 60 } },
         { quarter: 2, bono: 40, meta: { kg_cherry_equivalent: 840000, rotation_days: 35 },
           produccion: { pct: 83.6, cumple: 0, kg_cereza_equivalente: 702162 },
-          rotacion: { pct: 100, cumple: 100, dias_promedio: 27.1, baches: 95 }, calidad: { nivel: 1 } },
+          rotacion: { pct: 100, cumple: 100, dias_promedio: 27.1, baches: 95 }, calidad: { nivel: null, etiqueta: 'ninguno', sin_medir: false }, premio: { nivel: null, nivel_etiqueta: 'ninguno', salarios_base: 0, salarios: 0, sin_calidad_medida: false, pct_cumplimiento: 40 } },
         { quarter: 3, bono: 39.2, meta: { kg_cherry_equivalent: 990000, rotation_days: 30 },
           produccion: { pct: 59.3, cumple: 0, kg_cereza_equivalente: 587565 },
-          rotacion: { pct: 98, cumple: 98, dias_promedio: 30.2, baches: 88 }, calidad: { nivel: null } },
+          rotacion: { pct: 98, cumple: 98, dias_promedio: 30.2, baches: 88 }, calidad: { nivel: null, etiqueta: 'ninguno', sin_medir: false }, premio: { nivel: null, nivel_etiqueta: 'ninguno', salarios_base: 0, salarios: 0, sin_calidad_medida: false, pct_cumplimiento: 39.2 } },
         { quarter: 4, bono: 40, meta: { kg_cherry_equivalent: 843000, rotation_days: 30 },
           produccion: { pct: 79.2, cumple: 0, kg_cereza_equivalente: 667873 },
-          rotacion: { pct: 100, cumple: 100, dias_promedio: 29.5, baches: 86 }, calidad: { nivel: 1 } },
+          rotacion: { pct: 100, cumple: 100, dias_promedio: 29.5, baches: 86 }, calidad: { nivel: 1, etiqueta: 'Nivel 1', sin_medir: false }, premio: { nivel: 1, nivel_etiqueta: 'Nivel 1', salarios_base: 1, bono_adicional: 0, salarios: 0.4, sin_calidad_medida: false, pct_cumplimiento: 40 } },
       ],
     },
     baches: [
@@ -1049,7 +1053,9 @@ test('kpi-planta · el año y el trimestre se ven juntos', async () => {
   for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) assert.match(txt, new RegExp(q));
   assert.match(txt, /60%/, 'el bono de Q1');
   assert.match(txt, /39%/, 'el de Q3, redondeado');
-  assert.match(txt, /45%/, 'el promedio del año');
+  // El año ya no muestra un promedio de porcentajes: muestra los
+  // salarios que de verdad se ganan.
+  assert.match(txt, /0,40 salarios/, 'lo del año, en salarios');
 
   // Los tres indicadores, con su peso.
   assert.match(txt, /Producción/);
@@ -1431,4 +1437,68 @@ test('admin-metas · cambiar de año con cambios sin guardar PREGUNTA', async ()
     await new Promise((r) => setTimeout(r, 0));
     assert.ok(preguntó);
   } finally { win.confirm = orig; }
+});
+
+// ── El multiplicador de calidad ─────────────────────────────────
+//
+// La calidad no suma al bono: define cuántos salarios hay en juego.
+// Un trimestre con 40 % de cumplimiento y sin nivel paga CERO, y el
+// tablero mostraba ese 40 % como si fuera el bono.
+
+test('kpi-planta · el héroe lleva el multiplicador al lado del %', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /40%/, 'el % de cumplimiento sigue');
+  assert.match(txt, /× Nivel 1 = 1 salario/, 'y el multiplicador al lado');
+  assert.match(txt, /se gana 0,40 salarios/);
+});
+
+test('kpi-planta · sin nivel, el tablero DICE que el bono es cero', async () => {
+  const prev = CANNED['/api/plant-kpi-report'];
+  CANNED['/api/plant-kpi-report'] = {
+    ...prev,
+    premio: { pct_cumplimiento: 40, nivel: null, nivel_etiqueta: 'ninguno',
+              salarios_base: 0, bono_adicional: 0, salarios: 0, sin_calidad_medida: false },
+  };
+  try {
+    const mod = await import(viewUrl('kpi-planta.js'));
+    const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /× sin nivel = 0/);
+    assert.match(txt, /la calidad no alcanzó ningún nivel: el bono es cero/);
+  } finally { CANNED['/api/plant-kpi-report'] = prev; }
+});
+
+test('kpi-planta · "sin medir" NO se dice igual que "no alcanzó"', async () => {
+  // Lo segundo es una acusación; lo primero es un dato que falta.
+  const prev = CANNED['/api/plant-kpi-report'];
+  CANNED['/api/plant-kpi-report'] = {
+    ...prev,
+    premio: { pct_cumplimiento: 40, nivel: null, nivel_etiqueta: null,
+              salarios_base: 0, bono_adicional: 0, salarios: 0, sin_calidad_medida: true },
+  };
+  try {
+    const mod = await import(viewUrl('kpi-planta.js'));
+    const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /calidad sin medir/);
+    assert.ok(!/no alcanzó ningún nivel/.test(txt), 'no acusa de lo que no se midió');
+  } finally { CANNED['/api/plant-kpi-report'] = prev; }
+});
+
+test('kpi-planta · la franja marca los trimestres que pagan cero', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  // Q2 y Q3 del fixture no alcanzaron nivel
+  assert.match(txt, /sin nivel · bono 0/);
+  assert.match(txt, /Nivel 1 · 0,40 sal\./, 'Q4 sí');
+  assert.equal(node.querySelectorAll('.ctrm-qcell.sin-nivel').length, 2);
+  // Y el año suma salarios, no promedia porcentajes
+  assert.match(txt, /0,40 salarios/);
 });

@@ -785,6 +785,12 @@
       .ctrm-qcell .q-rot{ font-family:var(--mono); font-size:9px; color:var(--ink-300); margin-top:4px; }
       .ctrm-qcell.is-on .q-rot{ color:rgba(255,255,255,.40); }
 
+      /* Un trimestre sin nivel de calidad paga CERO, por mucho que
+         produccion y rotacion cumplan. La celda lo dice sin leer. */
+      .ctrm-qcell.sin-nivel{ box-shadow:inset 3px 0 0 var(--crit); }
+      .ctrm-qcell.sin-nivel .q-rot{ color:var(--crit); }
+      .ctrm-qcell.sin-nivel.is-on .q-rot{ color:#f0a090; }
+
       /* Héroe — el número con el que arranca la conversación. */
       .ctrm-hero{ background:var(--navy); border-radius:var(--radius); padding:18px 20px;
                   position:relative; overflow:hidden; }

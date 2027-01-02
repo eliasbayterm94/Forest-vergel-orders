@@ -10,7 +10,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   cherryEquivalent, productionScore, rotationScore,
-  qualityScore, humidityPenalty, STAGE_WEIGHT,
+  qualityScore, humidityPenalty, STAGE_WEIGHT, bonusSalaries,
 } = require('../netlify/functions/_lib/plantKpi');
 
 // ── Cereza equivalente ──────────────────────────────────────────
@@ -219,4 +219,86 @@ test('el castigo de humedad mueve de banda, igual que a los niveles', () => {
   const por = Object.fromEntries(q.bandas.map((b) => [b.clave, b.kg]));
   assert.equal(por.n3, 0);
   assert.equal(por.n2, 100);
+});
+
+// ── El bono en salarios ─────────────────────────────────────────
+//
+// La calidad NO suma al bono: define cuántos salarios hay en juego.
+// Producción y rotación dicen qué fracción de esa base se gana. Sin
+// nivel no hay base, y el bono es CERO por mucho que se haya
+// producido. El tablero mostraba "40%" donde la respuesta real era
+// cero.
+
+function calidadCon({ n1 = false, n2 = false, n3 = false, extra = false, kg = 1000 } = {}) {
+  return { kg_con_puntaje: kg, niveles: [
+    { nivel: 1, etiqueta: 'Nivel 1', salarios: 1, cumple: n1 },
+    { nivel: 2, etiqueta: 'Nivel 2', salarios: 2, cumple: n2 },
+    { nivel: 3, etiqueta: 'Nivel 3', salarios: 3, cumple: n3 },
+    { nivel: 4, etiqueta: 'Bono adicional', salarios: 0, extra: 1.5, cumple: extra },
+  ] };
+}
+const CUMPLE_ROT = { produccion: { cumple: 0 }, rotacion: { cumple: 100 } };
+
+test('sin nivel de calidad el bono es CERO, aunque rotación pague', () => {
+  const r = bonusSalaries({ ...CUMPLE_ROT, calidad: calidadCon({}) });
+  assert.equal(r.pct_cumplimiento, 40, 'el cumplimiento sí es 40');
+  assert.equal(r.salarios, 0, 'pero no se gana nada');
+  assert.equal(r.nivel, null);
+  assert.equal(r.nivel_etiqueta, 'ninguno');
+});
+
+test('el nivel define cuántos salarios hay en juego', () => {
+  assert.equal(bonusSalaries({ ...CUMPLE_ROT, calidad: calidadCon({ n1: true }) }).salarios, 0.4);
+  assert.equal(bonusSalaries({ ...CUMPLE_ROT, calidad: calidadCon({ n1: true, n2: true }) }).salarios, 0.8);
+  assert.equal(bonusSalaries({ ...CUMPLE_ROT,
+    calidad: calidadCon({ n1: true, n2: true, n3: true }) }).salarios, 1.2);
+});
+
+test('manda el nivel MÁS ALTO alcanzado, no el primero', () => {
+  const r = bonusSalaries({ ...CUMPLE_ROT, calidad: calidadCon({ n1: true, n2: true, n3: true }) });
+  assert.equal(r.nivel, 3);
+  assert.equal(r.salarios_base, 3);
+});
+
+test('el bono adicional es PLANO: no se multiplica por el cumplimiento', () => {
+  // Es un premio a la calidad excepcional, independiente de cuánto
+  // se produjo o qué tan rápido rotó.
+  const r = bonusSalaries({ ...CUMPLE_ROT, calidad: calidadCon({ n1: true, extra: true }) });
+  assert.equal(r.bono_adicional, 1.5);
+  assert.equal(r.salarios, 1.9, '0,40 de base + 1,5 completos');
+});
+
+test('con todo al 100 % y Nivel 3, se gana la base entera', () => {
+  const r = bonusSalaries({
+    produccion: { cumple: 100 }, rotacion: { cumple: 100 },
+    calidad: calidadCon({ n1: true, n2: true, n3: true }),
+  });
+  assert.equal(r.pct_cumplimiento, 100);
+  assert.equal(r.salarios, 3);
+});
+
+test('el tramo proporcional también aplica sobre los salarios', () => {
+  // 95 puntos de producción son 57 de los 60 que pesa, no 60.
+  const r = bonusSalaries({
+    produccion: { cumple: 95 }, rotacion: { cumple: 0 },
+    calidad: calidadCon({ n1: true, n2: true }),
+  });
+  assert.equal(r.pct_cumplimiento, 57);
+  assert.equal(r.salarios, 1.14, '57 % de 2 salarios');
+});
+
+test('sin volumen catado NO se dice que la calidad falló', () => {
+  // "No se midió" y "se midió y no alcanzó" son cosas distintas, y
+  // la segunda es una acusación.
+  const r = bonusSalaries({ ...CUMPLE_ROT, calidad: calidadCon({ kg: 0 }) });
+  assert.equal(r.sin_calidad_medida, true);
+  assert.equal(r.nivel_etiqueta, null, 'no dice "ninguno"');
+  assert.equal(r.salarios, 0, 'igual no se puede pagar sin medir');
+});
+
+test('sin ningún dato no revienta', () => {
+  const r = bonusSalaries({});
+  assert.equal(r.pct_cumplimiento, 0);
+  assert.equal(r.salarios, 0);
+  assert.equal(r.sin_calidad_medida, true);
 });

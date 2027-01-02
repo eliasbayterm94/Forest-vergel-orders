@@ -43,6 +43,10 @@ const KG2  = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 2, maximumF
 // Las cifras del año son millones: dos decimales ahí son ruido que
 // estorba para comparar "2.479.418" contra "3.003.000".
 const KG0  = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
+// Los salarios son plata: dos decimales, siempre. "0,4 salarios" se
+// lee como un redondeo; "0,40" se lee como una cifra.
+const SAL  = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function sal(v) { return hay(v) ? SAL.format(Number(v)) : '—'; }
 
 // Intl.format(undefined) devuelve "NaN", que en una pantalla de
 // desempeño se lee como un dato roto. Un campo que no vino es un
@@ -148,7 +152,8 @@ function render(r, estado, reload) {
       const meta = TRIMESTRES.find((x) => x.q === t.quarter);
       const cell = el('button', {
         type: 'button',
-        class: `ctrm-qcell${estado.quarter === t.quarter ? ' is-on' : ''}`,
+        class: `ctrm-qcell${estado.quarter === t.quarter ? ' is-on' : ''}`
+             + (t.premio && !t.premio.nivel && !t.premio.sin_calidad_medida ? ' sin-nivel' : ''),
         'aria-pressed': estado.quarter === t.quarter ? 'true' : 'false',
       }, [
         el('p', { class: 'q-name', text: `Q${t.quarter}` }),
@@ -160,9 +165,7 @@ function render(r, estado, reload) {
           miniMeter('P', t.produccion.pct, t.produccion.cumple),
           miniMeter('R', t.rotacion.pct, t.rotacion.cumple),
         ]),
-        hay(t.meta?.rotation_days)
-          ? el('p', { class: 'q-rot', text: `meta rotación ${NUM0.format(t.meta.rotation_days)} d` })
-          : null,
+        el('p', { class: 'q-rot', text: nivelCorto(t) }),
       ].filter(Boolean));
       cell.addEventListener('click', () => {
         estado.quarter = estado.quarter === t.quarter ? null : t.quarter;
@@ -187,17 +190,25 @@ function render(r, estado, reload) {
 
   // ── Héroe + los tres indicadores ────────────────────────────
   const etiqueta = r.quarter ? `Bono Q${r.quarter}` : `Bono ${r.year}`;
+  const pr = r.premio || {};
   const hero = el('div', { class: 'ctrm-hero' }, [
     el('p', { class: 'h-lbl', text: etiqueta }),
-    el('p', { class: 'h-val', text: pct(r.bono) }),
-    el('p', { class: 'h-sub' }, [
-      'del año: ',
-      el('strong', { class: 'text-white', text: pct(r.anio?.bono_promedio) }),
-      ' promedio',
+    // El % de cumplimiento, con el multiplicador de calidad al lado.
+    // Ese multiplicador no es decorativo: si la calidad no alcanza
+    // nivel, lo que se gana de ese % es CERO.
+    el('div', { class: 'flex items-baseline gap-3 flex-wrap' }, [
+      el('p', { class: 'h-val', text: pct(r.bono) }),
+      multiplicador(pr),
     ]),
+    el('p', { class: 'h-sub', text: gana(pr) }),
     el('div', { class: 'mt-[14px] flex gap-[6px] flex-wrap' }, [
       pastilla('producción', r.produccion.cumple),
       pastilla('rotación', r.rotacion.cumple),
+    ]),
+    el('p', { class: 'h-sub mt-[10px]' }, [
+      'del año: ',
+      el('strong', { class: 'text-white',
+        text: hay(r.anio?.salarios) ? `${sal(r.anio.salarios)} salarios` : '—' }),
     ]),
   ]);
 
@@ -215,6 +226,20 @@ function render(r, estado, reload) {
   out.push(...seccionDetalle(r, estado, reload));
 
   return out;
+}
+
+/**
+ * La meta de rotación y el nivel de calidad, en UNA línea: la celda
+ * ya lleva el bono, el periodo, logrado/meta y dos medidores.
+ */
+function nivelCorto(t) {
+  const p = t.premio || {};
+  const partes = [];
+  if (hay(t.meta?.rotation_days)) partes.push(`meta rotación ${NUM0.format(t.meta.rotation_days)} d`);
+  if (p.sin_calidad_medida) partes.push('calidad sin medir');
+  else if (!p.nivel) partes.push('sin nivel · bono 0');
+  else partes.push(`${p.nivel_etiqueta} · ${sal(p.salarios)} sal.`);
+  return partes.join(' · ');
 }
 
 /** "521.818 / 330.000 · 158%", o lo que se pueda decir. */
@@ -277,6 +302,35 @@ function bandaMetas(r) {
         : null,
     ].filter(Boolean)),
   ]);
+}
+
+/**
+ * El multiplicador de calidad, al lado del %.
+ *
+ * El nivel define cuántos salarios hay en juego; el % dice qué
+ * fracción se gana. Sin nivel, la fracción se aplica sobre cero.
+ */
+function multiplicador(pr) {
+  if (pr.sin_calidad_medida) {
+    return el('span', { class: 'ctrm-pill',
+      style: 'background:rgba(255,255,255,.12);color:rgba(255,255,255,.75)',
+      text: '× calidad sin medir' });
+  }
+  if (!pr.nivel) {
+    // Amarillo sobre navy, no gris: sin nivel el bono es cero, y eso
+    // no puede leerse como un detalle secundario.
+    return el('span', { class: 'ctrm-pill crit', text: '× sin nivel = 0' });
+  }
+  const extra = pr.bono_adicional > 0 ? ` + ${sal(pr.bono_adicional)}` : '';
+  return el('span', { class: 'ctrm-pill dark',
+    text: `× ${pr.nivel_etiqueta} = ${pr.salarios_base} ${pr.salarios_base === 1 ? 'salario' : 'salarios'}${extra}` });
+}
+
+/** Lo que de verdad se gana, en salarios. */
+function gana(pr) {
+  if (pr.sin_calidad_medida) return 'sin puntajes de calidad no se puede calcular el bono';
+  if (!pr.nivel) return 'la calidad no alcanzó ningún nivel: el bono es cero';
+  return `se gana ${sal(pr.salarios)} ${pr.salarios === 1 ? 'salario' : 'salarios'}`;
 }
 
 function pastilla(nombre, cumple) {
