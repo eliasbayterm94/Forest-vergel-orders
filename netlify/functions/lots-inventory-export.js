@@ -44,6 +44,7 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
         + 'start_date, drying_start_date, resting_start_date, ready_date, delivered_date, '
         + 'is_blend, blend_code, sub_bache_number, reference_id, notes')
       .in('status', [...IN_PROCESS, 'Ready', 'Delivered'])
+      .is('excluded_at', null)
       .order('bache_code', { ascending: true });
     if (error) throw new Error(error.message);
 

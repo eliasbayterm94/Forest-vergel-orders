@@ -145,3 +145,40 @@ test('caracterización: lote limpio sin movimientos', async () => {
   assert.equal(lot.kg_green_available, 207);      // expected íntegro
   assert.deepEqual(lot.shipments, []);
 });
+
+// ── Baches excluidos ────────────────────────────────────────────
+//
+// Un registro de prueba no es operación real. Antes no había forma
+// de sacarlo: no se puede borrar —tiene referencias— ni "cancelar",
+// porque el CHECK de status no admite ese valor.
+
+const listar = loadHandler('production-lots-list');
+const soloLista = (q = {}) => listar({
+  httpMethod: 'GET', headers: postEvent(null, { role: 'finca' }).headers,
+  queryStringParameters: q,
+});
+function dbExcl() {
+  return createFakeSupabase({
+    production_lots: [
+      { id: 'a', bache_code: '26-100', status: 'Ready', lot_kind: 'main' },
+      { id: 'x', bache_code: '26-9999', status: 'Ready', lot_kind: 'main',
+        excluded_at: '2027-01-02T00:00:00Z', excluded_reason: 'Registro de prueba' },
+    ],
+    lot_order_assignments: [], lot_partials: [], shipment_lots: [],
+    shipments: [], lot_blend_components: [], lot_purchases: [],
+  });
+}
+
+test('un bache excluido no sale en la lista', async () => {
+  setFake(dbExcl());
+  const r = parseRes(await soloLista());
+  assert.deepEqual((r.body.lots || []).map((l) => l.bache_code), ['26-100']);
+});
+
+test('con ?excluded=true se ven, para poder deshacerlos', async () => {
+  // Si se escondieran siempre, uno excluido por error quedaría
+  // invisible y no habría forma de encontrarlo para revertirlo.
+  setFake(dbExcl());
+  const r = parseRes(await soloLista({ excluded: 'true' }));
+  assert.deepEqual((r.body.lots || []).map((l) => l.bache_code), ['26-9999']);
+});

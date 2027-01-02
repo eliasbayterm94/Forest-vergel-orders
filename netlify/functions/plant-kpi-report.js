@@ -87,6 +87,7 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
       .select('id, bache_code, process_type, processing_stage, kg_input_initial, '
         + 'kg_dried_output, final_humidity, start_date, ready_date, status')
       .in('status', ['InFermentation', 'Drying', 'Resting', 'Ready', 'Delivered'])
+      .is('excluded_at', null)
       .eq('is_blend', false)
       .gte('start_date', desdeLotes)
       .lt('start_date', hastaLotes);

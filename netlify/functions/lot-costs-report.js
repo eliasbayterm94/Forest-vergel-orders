@@ -45,6 +45,7 @@ exports.handler = requireAuth(['admin', 'forest'], async (event) => {
   const { data: lots, error: lotErr } = await sb
     .from('production_lots')
     .select('id, bache_code, lot_code, blend_code, process_type, processing_stage, lot_kind, is_blend, ready_date, factor_rendimiento, status')
+    .is('excluded_at', null)
     .in('id', [...new Set(rows.map((r) => r.production_lot_id))]);
   if (lotErr) return serverErr('Failed to load lots', lotErr.message);
   const lotById = new Map((lots || []).map((l) => [l.id, l]));

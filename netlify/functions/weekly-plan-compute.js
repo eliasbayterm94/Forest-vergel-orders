@@ -61,6 +61,7 @@ exports.handler = requireAuth(['finca', 'admin'], async (event, _ctx, session) =
   const { data: lots, error: lErr } = await sb
     .from('production_lots')
     .select('id, bache_code, lot_code, status, process_type, kg_input_initial, kg_cherry_input, kg_green_expected, kg_green_actual, drying_locations')
+    .is('excluded_at', null)
     .neq('status', 'Delivered');
   if (lErr) return serverErr('Lots lookup failed', lErr.message);
 

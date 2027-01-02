@@ -28,7 +28,7 @@ exports.handler = requireAuth(async (event) => {
     sb.from('demand_orders')
       .select('id, max_delivery_date, status')
       .in('status', ['Accepted', 'PartiallyAccepted', 'InProduction']),
-    sb.from('production_lots').select('id, status').eq('status', 'Ready'),
+    sb.from('production_lots').select('id, status').eq('status', 'Ready').is('excluded_at', null),
     sb.from('shipment_lots').select('production_lot_id'),
     sb.from('demand_orders').select('id', { count: 'exact', head: true })
       .not('kg_green_pending_delta', 'is', null),

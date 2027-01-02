@@ -59,6 +59,12 @@ exports.handler = requireAuth(async (event) => {
     lot_purchases ( id, client_name, kg_green_allocated, notes, created_at )
   `);
 
+  // Los baches excluidos (pruebas, duplicados, errores de carga) no
+  // salen por defecto. Con ?excluded=true se ven: si se escondieran
+  // siempre, uno excluido por error quedaria invisible y no habria
+  // forma de encontrarlo para deshacerlo.
+  if (q.excluded === 'true') query = query.not('excluded_at', 'is', null);
+  else query = query.is('excluded_at', null);
   if (q.id)            query = query.eq('id', q.id);
   if (q.status)        query = query.in('status', q.status.split(',').map((s) => s.trim()).filter(Boolean));
   if (q.reference_id)  query = query.eq('reference_id', q.reference_id);

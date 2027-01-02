@@ -35,6 +35,7 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
     const sb = getSupabase();
 
     let query = sb.from('production_lots')
+      .is('excluded_at', null)
       // production_lots guarda reference_ID; el nombre vive en
       // coffee_references. Pedir reference_name devuelve un error de
       // PostgREST, no una columna vacia.
