@@ -132,9 +132,20 @@ function computeInventoryValue({
   // Con el costo cerrado: todo congelado, nada estimado.
   const terminado = emptyBucket();
   const despachado = emptyBucket();
+  // Un bache en CERO no tiene nada en bodega: su cafe se fue entero a
+  // una mezcla. Listarlo en "terminado sin despachar" es ruido —
+  // decenas de filas en cero entre las que si tienen cafe. Se cuentan
+  // aparte, porque para el balance de masas importa a donde se fueron.
+  const vaciados = { baches: 0, kg_a_mezclas: 0 };
   for (const l of closed) {
+    const kg = round2(Number(l.kg) || 0);
+    if (!l.shipped && kg <= 0) {
+      vaciados.baches += 1;
+      vaciados.kg_a_mezclas = round2(vaciados.kg_a_mezclas + (Number(l.kg_mezclado) || 0));
+      continue;
+    }
     const item = {
-      kind: 'lot', code: l.code, kg: round2(Number(l.kg) || 0),
+      kind: 'lot', code: l.code, kg,
       frozen_cop: round2(Number(l.total_cop) || 0), estimated_cop: 0,
       total_cop: round2(Number(l.total_cop) || 0),
       shipment_code: l.shipment_code || null,
@@ -144,6 +155,11 @@ function computeInventoryValue({
   // Los terminados SIN costo cerrado: mismo criterio. El cafe esta
   // en bodega aunque todavia no se sepa cuanto costo.
   for (const l of unclosed) {
+    if (!l.shipped && round2(Number(l.kg) || 0) <= 0) {
+      vaciados.baches += 1;
+      vaciados.kg_a_mezclas = round2(vaciados.kg_a_mezclas + (Number(l.kg_mezclado) || 0));
+      continue;
+    }
     addTo(l.shipped ? despachado : terminado, {
       kind: 'lot', code: l.code, kg: round2(Number(l.kg) || 0),
       frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true,
@@ -209,6 +225,9 @@ function computeInventoryValue({
     terminado,
     despachado,
     own_in_yard: ownInYard,
+    // Los que quedaron en cero porque su cafe paso entero a mezclas.
+    // No se listan, pero se cuentan: el cafe no desaparecio.
+    vaciados_en_mezclas: vaciados,
     uncostable_in_process: uncostable,
     finished_uncosted: unclosed,
     totals: {

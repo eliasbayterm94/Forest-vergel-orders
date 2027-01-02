@@ -158,7 +158,13 @@ exports.handler = requireAuth(['admin'], async (event) => {
       });
       // Lo APARTADO en un borrador sigue fisicamente en bodega: es
       // inventario, aunque no se pueda volver a prometer.
-      return round2(Math.max(0, dl.total - dl.out));
+      return {
+        queda: round2(Math.max(0, dl.total - dl.out)),
+        producido: round2(dl.total),
+        mezclado: round2(dl.blended),
+        despachado: round2(dl.shipped),
+        apartado: round2(dl.held),
+      };
     }
 
     // ── La materia de cada bache, para valorar lo que está en proceso ─
@@ -183,7 +189,8 @@ exports.handler = requireAuth(['admin'], async (event) => {
 
       if (snap) {
         const producido = Number(snap.kg_dried_output || l.kg_dried_output || 0);
-        const queda = enBodega(l);
+        const bal = enBodega(l);
+        const queda = bal.queda;
         const costo = Number(snap.total_cost_cop || 0);
         // El costo se prorratea con los kg: si salio el 60% del cafe,
         // salio el 60% del costo. Dejarlo entero contaria como
@@ -193,6 +200,11 @@ exports.handler = requireAuth(['admin'], async (event) => {
           code,
           kg: queda,
           kg_producido: producido,
+          // A donde se fue lo que ya no esta: un bache en cero no
+          // desaparecio, paso a una mezcla o salio en un despacho.
+          kg_mezclado: bal.mezclado,
+          kg_despachado: bal.despachado,
+          kg_apartado: bal.apartado,
           total_cop: round2(costo * parte),
           costo_total_bache: costo,
           shipped: shipped.has(l.id) || l.status === 'Delivered',
@@ -244,9 +256,12 @@ exports.handler = requireAuth(['admin'], async (event) => {
       // Terminado o despachado pero sin costo cerrado: suele faltar la
       // tarifa o la materia. No suma, pero se nombra.
       if (l.status === 'Ready' || l.status === 'Delivered') {
+        const bal = enBodega(l);
         unclosed.push({
           code,
-          kg: enBodega(l),
+          kg: bal.queda,
+          kg_mezclado: bal.mezclado,
+          kg_despachado: bal.despachado,
           shipped: shipped.has(l.id) || l.status === 'Delivered',
         });
       }

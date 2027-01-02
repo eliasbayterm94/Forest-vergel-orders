@@ -170,3 +170,51 @@ test('sin kg_valorado se asume completo: no inventa un hueco', () => {
   });
   assert.equal(v.en_proceso.kg_sin_valorar, 0);
 });
+
+// ── Los baches en cero ──────────────────────────────────────────
+
+test('un bache sin nada en bodega NO se lista en terminado', () => {
+  // Su café se fue entero a una mezcla. Listarlo en cero es ruido:
+  // decenas de filas vacías entre las que sí tienen café.
+  const r = computeInventoryValue({
+    closed: [
+      { code: '26-100', kg: 0, kg_mezclado: 230, total_cop: 0, shipped: false },
+      { code: '26-200', kg: 150, kg_mezclado: 0, total_cop: 500000, shipped: false },
+    ],
+  });
+  assert.equal(r.terminado.items.length, 1, 'solo el que tiene café');
+  assert.equal(r.terminado.items[0].code, '26-200');
+  assert.equal(r.terminado.kg, 150);
+});
+
+test('pero se CUENTAN: el café no desapareció, pasó a una mezcla', () => {
+  // Esconderlos sin decir a dónde fueron rompe el balance de masas.
+  const r = computeInventoryValue({
+    closed: [
+      { code: '26-100', kg: 0, kg_mezclado: 230, total_cop: 0, shipped: false },
+      { code: '26-101', kg: 0, kg_mezclado: 170, total_cop: 0, shipped: false },
+    ],
+  });
+  assert.equal(r.vaciados_en_mezclas.baches, 2);
+  assert.equal(r.vaciados_en_mezclas.kg_a_mezclas, 400);
+});
+
+test('un bache DESPACHADO en cero sí se lista: es el registro de lo que salió', () => {
+  const r = computeInventoryValue({
+    closed: [{ code: '26-300', kg: 0, total_cop: 0, shipped: true, shipment_code: 'DSP-1' }],
+  });
+  assert.equal(r.despachado.items.length, 1);
+  assert.equal(r.vaciados_en_mezclas.baches, 0, 'no cuenta como vaciado a mezcla');
+});
+
+test('los terminados sin costo también se limpian', () => {
+  const r = computeInventoryValue({
+    unclosed: [
+      { code: '26-400', kg: 0, kg_mezclado: 90, shipped: false },
+      { code: '26-401', kg: 60, kg_mezclado: 0, shipped: false },
+    ],
+  });
+  assert.equal(r.terminado.items.length, 1);
+  assert.equal(r.vaciados_en_mezclas.baches, 1);
+  assert.equal(r.terminado.kg_sin_valorar, 60, 'solo cuenta el que tiene café');
+});
