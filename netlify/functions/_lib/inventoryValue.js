@@ -144,13 +144,27 @@ function computeInventoryValue({
       vaciados.kg_a_mezclas = round2(vaciados.kg_a_mezclas + (Number(l.kg_mezclado) || 0));
       continue;
     }
-    const item = {
-      kind: 'lot', code: l.code, kg,
-      frozen_cop: round2(Number(l.total_cop) || 0), estimated_cop: 0,
-      total_cop: round2(Number(l.total_cop) || 0),
-      shipment_code: l.shipment_code || null,
-    };
-    addTo(l.shipped ? despachado : terminado, item);
+    // Se reparte por KG, no por una bandera de sí/no. Un bache que
+    // despachó 40 de 100 kg tiene 60 en bodega: mandarlo entero al
+    // balde de despachado los borraba del inventario Y los reportaba
+    // como vendidos. Eran trece toneladas.
+    if (kg > 0) {
+      addTo(terminado, {
+        kind: 'lot', code: l.code, kg,
+        frozen_cop: round2(Number(l.total_cop) || 0), estimated_cop: 0,
+        total_cop: round2(Number(l.total_cop) || 0),
+        shipment_code: l.shipment_code || null,
+      });
+    }
+    const salio = round2(Number(l.kg_despachado) || 0);
+    if (salio > 0) {
+      addTo(despachado, {
+        kind: 'lot', code: l.code, kg: salio,
+        frozen_cop: round2(Number(l.costo_despachado_cop) || 0), estimated_cop: 0,
+        total_cop: round2(Number(l.costo_despachado_cop) || 0),
+        shipment_code: l.shipment_code || null,
+      });
+    }
   }
   // Los terminados SIN costo cerrado: mismo criterio. El cafe esta
   // en bodega aunque todavia no se sepa cuanto costo.
@@ -160,15 +174,21 @@ function computeInventoryValue({
       vaciados.kg_a_mezclas = round2(vaciados.kg_a_mezclas + (Number(l.kg_mezclado) || 0));
       continue;
     }
-    addTo(l.shipped ? despachado : terminado, {
-      kind: 'lot', code: l.code, kg: round2(Number(l.kg) || 0),
-      frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true,
-    });
+    const kgU = round2(Number(l.kg) || 0);
+    const salioU = round2(Number(l.kg_despachado) || 0);
+    if (kgU > 0) {
+      addTo(terminado, { kind: 'lot', code: l.code, kg: kgU,
+        frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true });
+    }
+    if (salioU > 0) {
+      addTo(despachado, { kind: 'lot', code: l.code, kg: salioU,
+        frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true });
+    }
   }
   terminado.kg_sin_valorar = round2(unclosed
-    .filter((l) => !l.shipped).reduce((t, l) => t + (Number(l.kg) || 0), 0));
+    .reduce((t, l) => t + (Number(l.kg) || 0), 0));
   despachado.kg_sin_valorar = round2(unclosed
-    .filter((l) => l.shipped).reduce((t, l) => t + (Number(l.kg) || 0), 0));
+    .reduce((t, l) => t + (Number(l.kg_despachado) || 0), 0));
 
   // El inventario es lo que todavía está en la casa. Lo despachado ya
   // salió: es costo de ventas, no inventario, y sumarlo daría una cifra

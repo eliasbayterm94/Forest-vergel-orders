@@ -21,7 +21,9 @@ test('inventario: las cuatro cajas suman lo suyo', () => {
     inProcess: [{ code: '26-100', status: 'Drying', kg: 1000, frozen_cop: 3800000, estimated_cop: 630000 }],
     closed: [
       { code: '26-200', kg: 200, total_cop: 4430000, shipped: false },
-      { code: '26-300', kg: 180, total_cop: 3900000, shipped: true, shipment_code: 'DSP-0012' },
+      // Despachado ENTERO: nada en bodega, 180 kg de costo de ventas.
+      { code: '26-300', kg: 0, kg_despachado: 180, total_cop: 0,
+        costo_despachado_cop: 3900000, shipped: true, shipment_code: 'DSP-0012' },
     ],
   });
 
@@ -201,7 +203,8 @@ test('pero se CUENTAN: el café no desapareció, pasó a una mezcla', () => {
 
 test('un bache DESPACHADO en cero sí se lista: es el registro de lo que salió', () => {
   const r = computeInventoryValue({
-    closed: [{ code: '26-300', kg: 0, total_cop: 0, shipped: true, shipment_code: 'DSP-1' }],
+    closed: [{ code: '26-300', kg: 0, kg_despachado: 150, total_cop: 0,
+      costo_despachado_cop: 0, shipped: true, shipment_code: 'DSP-1' }],
   });
   assert.equal(r.despachado.items.length, 1);
   assert.equal(r.vaciados_en_mezclas.baches, 0, 'no cuenta como vaciado a mezcla');
@@ -217,4 +220,47 @@ test('los terminados sin costo también se limpian', () => {
   assert.equal(r.terminado.items.length, 1);
   assert.equal(r.vaciados_en_mezclas.baches, 1);
   assert.equal(r.terminado.kg_sin_valorar, 60, 'solo cuenta el que tiene café');
+});
+
+// ── El bache despachado A MEDIAS ────────────────────────────────
+
+test('un bache despachado a medias cuenta en LAS DOS cajas', () => {
+  // Era un sí/no: un bache que despachó 40 de 100 kg se marcaba como
+  // "despachado" y sus 60 kg restantes se iban enteros al balde de
+  // despachado. Desaparecían del inventario Y se reportaban como
+  // vendidos. En la operación real eran trece toneladas.
+  const v = computeInventoryValue({
+    closed: [{
+      code: '26-400', kg: 60, kg_despachado: 40,
+      total_cop: 600000, costo_despachado_cop: 400000,
+      shipped: true, shipment_code: 'DSP-9',
+    }],
+  });
+  assert.equal(v.terminado.kg, 60, 'los 60 que siguen en bodega');
+  assert.equal(v.terminado.total_cop, 600000);
+  assert.equal(v.despachado.kg, 40, 'y los 40 que salieron');
+  assert.equal(v.despachado.total_cop, 400000);
+  // Sin doble conteo: el inventario es solo lo que sigue en la casa.
+  assert.equal(v.totals.inventory_kg, 60);
+  assert.equal(v.totals.cost_of_sales_cop, 400000);
+});
+
+test('el bache despachado a medias aparece una vez en cada lista', () => {
+  const v = computeInventoryValue({
+    closed: [{ code: '26-400', kg: 60, kg_despachado: 40,
+      total_cop: 600000, costo_despachado_cop: 400000, shipped: true }],
+  });
+  assert.equal(v.terminado.items.length, 1);
+  assert.equal(v.despachado.items.length, 1);
+  assert.equal(v.terminado.items[0].kg, 60);
+  assert.equal(v.despachado.items[0].kg, 40);
+});
+
+test('un terminado SIN costo cerrado y despachado a medias también se parte', () => {
+  const v = computeInventoryValue({
+    unclosed: [{ code: '26-500', kg: 25, kg_despachado: 75, shipped: true }],
+  });
+  assert.equal(v.terminado.kg, 25);
+  assert.equal(v.terminado.kg_sin_valorar, 25);
+  assert.equal(v.despachado.kg, 75);
 });

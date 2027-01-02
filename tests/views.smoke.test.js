@@ -2194,6 +2194,34 @@ test('balance · el bloque de secado avisa que su total no prueba nada', async (
   assert.match(node.textContent || '', /no prueba nada/);
 });
 
+test('balance · la tabla se queda en diez a la vista, con scroll propio', async () => {
+  // Decenas de filas empujaban el resto de la pantalla fuera del
+  // alcance. El scroll vive DENTRO de la tabla.
+  const prev = CANNED['/api/mass-balance'];
+  CANNED['/api/mass-balance'] = { ...prev, secado: { ...prev.secado,
+    fuera_de_rango: Array.from({ length: 34 }, (_, i) => ({
+      code: `26-${600 + i}`, process_type: 'Natural', processing_stage: 'cereza',
+      kg_entrada: 1000, kg_seco: 179, kg_seco_esperado: 248,
+      kg_diferencia: -69, desviacion_pct: -27.8, fuera_de_banda: false })) } };
+  try {
+    const mod = await import(viewUrl('_balance-masas.js'));
+    const node = mod.balanceMasas();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(node.querySelector('.ctrm-tabla-scroll'), 'la caja con scroll existe');
+    assert.match(node.textContent || '', /Fuera de su cohorte · 34/, 'dice cuántos son');
+    assert.match(node.textContent || '', /los 10 de mayor diferencia/);
+    // Todas las filas están ahí: el tope es visual, no un recorte.
+    assert.equal(node.querySelectorAll('tbody tr').length, 34);
+  } finally { CANNED['/api/mass-balance'] = prev; }
+});
+
+test('balance · con pocas filas no promete un scroll que no hay', async () => {
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.doesNotMatch(node.textContent || '', /desplaza para ver/);
+});
+
 test('balance · lista los baches fuera de su cohorte', async () => {
   const mod = await import(viewUrl('_balance-masas.js'));
   const node = mod.balanceMasas();

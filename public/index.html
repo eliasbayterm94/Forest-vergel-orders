@@ -865,6 +865,15 @@
       .ctrm-bl-ln .v{ font-family:var(--mono); text-align:right; }
       .ctrm-bl-ln.tot{ border-top:1px solid var(--sand); background:var(--ink-50); font-weight:600; }
       .ctrm-bl-ln.tot .v{ color:var(--navy); }
+      /* Diez filas a la vista y el resto con scroll DENTRO de la
+         tabla: una lista de decenas empujaba el resto de la pantalla
+         fuera del alcance. El encabezado se queda pegado. */
+      .ctrm-tabla-scroll{ max-height:calc(10 * 33px + 30px); overflow:auto; }
+      .ctrm-tabla-scroll thead th{ position:sticky; top:0; background:#fff; z-index:1; }
+      @media (max-width:640px){
+        /* En tarjetas cada fila mide mucho mas: el tope va por alto. */
+        .ctrm-tabla-scroll{ max-height:460px; }
+      }
       .ctrm-bl-nota{ font-size:10px; color:var(--ink-500); padding:8px 18px 11px;
                      border-top:1px solid var(--ink-50); line-height:1.45; }
       @media (max-width:760px){

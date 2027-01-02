@@ -48,7 +48,11 @@ function fixture(extra = {}) {
       { id: 's2', production_lot_id: 'l-term', voided_at: null, total_cost_cop: 4430000, kg_dried_output: 200 },
       { id: 's3', production_lot_id: 'l-desp', voided_at: null, total_cost_cop: 3900000, kg_dried_output: 180 },
     ],
-    shipment_lots: [{ shipment_id: 'sh1', production_lot_id: 'l-desp' }],
+    // Con sus kg: una línea de despacho SIN kg_dried_shipped deja el
+    // café en bodega para siempre, porque el ledger no tiene qué
+    // restar. Es una forma de dato que produce inventario fantasma.
+    shipment_lots: [{ shipment_id: 'sh1', production_lot_id: 'l-desp',
+      kg_dried_shipped: 180, kg_dried_merma: 0, lot_partial_id: null }],
     shipments: [{ id: 'sh1', shipment_code: 'DSP-0012', status: 'confirmed' }],
     ...extra,
   });
@@ -296,4 +300,47 @@ test('cuando de verdad no se puede valorar, dice POR QUÉ', async () => {
   const al = r.body.alerts.find((a) => a.kind === 'uncostable_in_process');
   assert.match(al.message, /sin materia registrada/);
   assert.equal(r.body.uncostable_in_process[0].motivo, 'sin materia registrada');
+});
+
+test('un bache despachado A MEDIAS cuenta en bodega Y en costo de ventas', async () => {
+  // El bug que escondía trece toneladas: "despachado" era un sí/no,
+  // así que un bache con 40 de 100 kg despachados mandaba sus 60 kg
+  // restantes enteros al balde de despachado.
+  setFake(fixture({
+    production_lots: [
+      { id: 'l-med', bache_code: '26-400', status: 'Ready', lot_kind: 'main',
+        is_blend: false, kg_dried_output: 100 },
+    ],
+    lot_cost_snapshots: [
+      { id: 's9', production_lot_id: 'l-med', voided_at: null,
+        total_cost_cop: 1000000, kg_dried_output: 100 },
+    ],
+    shipment_lots: [{ shipment_id: 'sh1', production_lot_id: 'l-med',
+      kg_dried_shipped: 40, kg_dried_merma: 0, lot_partial_id: null }],
+    shipments: [{ id: 'sh1', shipment_code: 'DSP-1', status: 'confirmed' }],
+  }));
+  const r = parseRes(await inv(getAs('admin')));
+  assert.equal(r.body.terminado.kg, 60, 'los 60 siguen en bodega');
+  assert.equal(r.body.despachado.kg, 40, 'y los 40 salieron');
+  // El costo se parte igual que los kg.
+  assert.equal(r.body.terminado.total_cop, 600000);
+  assert.equal(r.body.despachado.total_cop, 400000);
+});
+
+test('una línea de despacho SIN kg deja el café en bodega, no lo borra', async () => {
+  // Es una forma de dato que existe: un vínculo de despacho sin
+  // kg_dried_shipped. El ledger no tiene qué restar, así que el café
+  // se queda — y es mejor que se vea en bodega a que desaparezca.
+  setFake(fixture({
+    production_lots: [
+      { id: 'l-x', bache_code: '26-500', status: 'Delivered', lot_kind: 'main',
+        is_blend: false, kg_dried_output: 100 },
+    ],
+    lot_cost_snapshots: [],
+    shipment_lots: [{ shipment_id: 'sh1', production_lot_id: 'l-x', lot_partial_id: null }],
+    shipments: [{ id: 'sh1', shipment_code: 'DSP-1', status: 'confirmed' }],
+  }));
+  const r = parseRes(await inv(getAs('admin')));
+  assert.equal(r.body.terminado.kg, 100, 'sigue contado en bodega');
+  assert.equal(r.body.despachado.kg, 0, 'y nada como despachado');
 });

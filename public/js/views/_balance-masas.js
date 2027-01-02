@@ -155,22 +155,31 @@ function bloque(titulo, sub, filas, nota) {
 }
 
 function tablaFuera(filas) {
-  const head = ['Bache', 'Proceso', 'Esperado', 'Real', 'Dif.', 'Desv.'];
-  return el('div', { class: 'ctrm-card overflow-x-auto' }, [
+  // Cinco columnas y tope de diez a la vista: la lista puede traer
+  // decenas de baches y empujaba el resto de la pantalla fuera del
+  // alcance. El scroll vive DENTRO de la tabla, no en la página.
+  const head = ['Bache', 'Proceso', 'Esperado', 'Real', 'Desv.'];
+  return el('div', { class: 'ctrm-card' }, [
+    el('div', { class: 'flex justify-between items-baseline gap-3 px-3 py-2 border-b border-sand flex-wrap' }, [
+      el('p', { class: 'eyebrow', text: `Fuera de su cohorte · ${filas.length}` }),
+      el('p', { class: 'mono text-[10px] text-ink-300',
+        text: filas.length > 10 ? 'los 10 de mayor diferencia · desplaza para ver el resto' : '' }),
+    ]),
+    el('div', { class: 'ctrm-tabla-scroll' }, [
     el('table', { class: 'responsive-stack w-full border-collapse text-[11.5px]' }, [
       el('thead', {}, [el('tr', {}, head.map((h, i) => el('th', {
         class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${i >= 2 ? ' text-right' : ''}`,
         text: h,
       })))]),
-      el('tbody', {}, filas.slice(0, 40).map((f) => el('tr', {}, [
+      el('tbody', {}, filas.map((f) => el('tr', {}, [
         td(f.code, 'mono text-[10.5px] text-navy', 'Bache'),
         td(`${f.process_type || '—'} · ${f.processing_stage || '—'}`, '', 'Proceso'),
         td(fmtKg2(f.kg_seco_esperado), 'text-right mono', 'Esperado'),
-        td(fmtKg2(f.kg_seco), 'text-right mono', 'Real'),
-        td(firmado(f.kg_diferencia), `text-right mono ${f.kg_diferencia < 0 ? 'text-crit' : ''}`, 'Dif.'),
+        td(fmtKg2(f.kg_seco), `text-right mono ${f.kg_diferencia < 0 ? 'text-crit' : ''}`, 'Real'),
         td(`${f.desviacion_pct > 0 ? '+' : ''}${PCT.format(f.desviacion_pct)} %`,
-          'text-right mono text-ink-500', 'Desv.'),
+          `text-right mono ${f.kg_diferencia < 0 ? 'text-crit' : 'text-ink-500'}`, 'Desv.'),
       ]))),
+    ]),
     ]),
   ]);
 }

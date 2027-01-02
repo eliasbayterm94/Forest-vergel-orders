@@ -196,6 +196,11 @@ exports.handler = requireAuth(['admin'], async (event) => {
         // salio el 60% del costo. Dejarlo entero contaria como
         // inventario plata que ya se fue con el despacho.
         const parte = producido > 0 ? queda / producido : 0;
+        // Y la parte que YA salió, que es costo de ventas. Un bache
+        // despachado a medias tiene las dos: café en bodega y café
+        // vendido. Mandarlo entero a un solo balde pierde uno de los
+        // dos lados.
+        const parteOut = producido > 0 ? bal.despachado / producido : 0;
         closed.push({
           code,
           kg: queda,
@@ -206,6 +211,7 @@ exports.handler = requireAuth(['admin'], async (event) => {
           kg_despachado: bal.despachado,
           kg_apartado: bal.apartado,
           total_cop: round2(costo * parte),
+          costo_despachado_cop: round2(costo * parteOut),
           costo_total_bache: costo,
           shipped: shipped.has(l.id) || l.status === 'Delivered',
           shipment_code: shipCodeOf.get(l.id) || null,
