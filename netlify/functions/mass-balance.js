@@ -90,6 +90,16 @@ exports.handler = requireAuth(['admin'], async (event) => {
     for (const [k, vals] of cohortes) medianas.set(k, mediana(vals));
 
     const fuera = [];
+    // El NETO en kg sobre TODOS los baches, no solo los que se pasan
+    // del umbral.
+    //
+    // Es la lectura que distingue las dos causas. Cuando no se sabe
+    // exacto cuánto era cada bache —se mezcló un poco al despulpar,
+    // se repartió un patio entre dos— el café de uno aparece en el
+    // otro: a uno le sobra lo que al otro le falta, y el neto se va
+    // a cero. Contar alertas no distingue ese caso de una pérdida
+    // real, y son cosas muy distintas.
+    let exceso = 0, faltante = 0, bachesComparables = 0;
     for (const l of secos) {
       const k = `${l.process_type || '?'}·${l.processing_stage || '?'}`;
       const med = medianas.get(k);
@@ -98,6 +108,9 @@ exports.handler = requireAuth(['admin'], async (event) => {
       // mediana es él mismo y la desviación siempre daría cero.
       if (!med || cohortes.get(k).length < 4) continue;
       const desv = (conv - med) / med;
+      const difKg = num(l.kg_dried_output) - num(l.kg_input_initial) / med;
+      bachesComparables += 1;
+      if (difKg > 0) exceso += difKg; else faltante += -difKg;
       const banda = CONVERSION_BANDS[l.processing_stage || ''] || null;
       const fueraDeBanda = banda && (conv < banda.min || conv > banda.max);
       if (Math.abs(desv) < DESVIACION_ALERTA && !fueraDeBanda) continue;
@@ -118,10 +131,21 @@ exports.handler = requireAuth(['admin'], async (event) => {
     }
     fuera.sort((a, b) => a.kg_diferencia - b.kg_diferencia);
 
+    const neto = exceso - faltante;
+    const bruto = exceso + faltante;
+    // Si lo que sobra y lo que falta son del mismo tamaño, el café
+    // no se perdió: cambió de bache. Ese es el caso de atribución.
+    const seCompensan = bruto > 0 && Math.abs(neto) < bruto * 0.20;
+
     const secado = {
       baches: secos.length,
+      baches_comparables: bachesComparables,
       kg_entrada: round2(secos.reduce((t, l) => t + num(l.kg_input_initial), 0)),
       kg_seco: round2(secos.reduce((t, l) => t + num(l.kg_dried_output), 0)),
+      neto_kg: round2(neto),
+      exceso_kg: round2(exceso),
+      faltante_kg: round2(faltante),
+      se_compensan: seCompensan,
       cohortes: [...medianas.entries()]
         .map(([k, m]) => ({ cohorte: k, baches: cohortes.get(k).length, conversion_mediana: round4(m) }))
         .filter((c) => c.baches >= 4)
@@ -129,9 +153,17 @@ exports.handler = requireAuth(['admin'], async (event) => {
       fuera_de_rango: fuera,
       umbral_pct: DESVIACION_ALERTA * 100,
       // Sin esto el número de arriba se lee como un control y no lo es.
-      nota: 'El rendimiento esperado sale de la mediana de los baches del mismo proceso '
-          + 'y etapa, así que el total siempre cuadra y no prueba nada. Lo que significa '
-          + 'algo son los baches que se apartan de su cohorte.',
+      nota: seCompensan
+        ? 'Lo que le sobra a unos es casi lo mismo que le falta a otros, así que el café '
+          + 'no se perdió: se atribuyó al bache equivocado. Pasa cuando no se sabe exacto '
+          + 'cuánto era cada uno — un patio repartido entre dos, o una mezcla al despulpar.'
+        : 'Lo que falta NO se compensa con lo que sobra: la diferencia no se explica por '
+          + 'atribución entre baches. Vale mirar si los faltantes se concentran en una '
+          + 'semana o un proceso.',
+      nota_metodo: 'El rendimiento esperado sale de la mediana de los baches del mismo '
+          + 'proceso y etapa. Por eso el neto detecta si las diferencias se compensan, '
+          + 'pero NO vería una pérdida pareja en toda la cohorte: esa se la tragaría la '
+          + 'mediana.',
     };
 
     // ── 3 · Bodega ────────────────────────────────────────────

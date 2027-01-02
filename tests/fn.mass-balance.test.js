@@ -98,11 +98,12 @@ test('las cohortes son por proceso Y etapa: un seco no se compara con una cereza
   assert.equal(r.body.secado.cohortes.length, 2, 'dos cohortes distintas');
 });
 
-test('el balance 2 DICE que su total no prueba nada', async () => {
-  // El rendimiento esperado sale de los mismos datos: el total
-  // siempre cuadra. Sin decirlo, el número se lee como un control.
+test('el balance 2 DICE de dónde sale su referencia', async () => {
+  // El rendimiento esperado sale de los mismos datos. Sin decirlo,
+  // el neto en cero se lee como "todo bien" cuando puede ser que la
+  // mediana absorbió una pérdida pareja.
   const r = await get(db());
-  assert.match(r.body.secado.nota, /no prueba nada/);
+  assert.match(r.body.secado.nota_metodo, /mediana de los baches del mismo/);
 });
 
 test('una mezcla no entra al balance de secado', async () => {
@@ -276,4 +277,74 @@ test('un bache normal NO se excluye solo', async () => {
   const seed = db({ production_lots: [LOT('a', '26-700', 400, 100)] });
   const r = await get(seed);
   assert.equal(r.body.bodega.producido, 100);
+});
+
+// ── El neto del secado ──────────────────────────────────────────
+//
+// La lectura que distingue las dos causas. Cuando no se sabe exacto
+// cuánto era cada bache —un patio repartido entre dos, una mezcla al
+// despulpar— el café de uno aparece en el otro: a uno le sobra lo
+// que al otro le falta. Contar alertas no distingue ese caso de una
+// pérdida real, y son cosas muy distintas.
+
+test('cuando lo que sobra compensa lo que falta, el neto se va a cero', async () => {
+  // Cuatro en ~4,0 y dos que se desvían en sentidos opuestos por lo
+  // mismo: café que cambió de bache, no café perdido.
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 400, 100),
+    LOT('c', '26-003', 400, 100), LOT('d', '26-004', 400, 100),
+    LOT('e', '26-005', 400, 130),   // le sobran 30
+    LOT('f', '26-006', 400, 70),    // le faltan 30
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.secado.exceso_kg, 30);
+  assert.equal(r.body.secado.faltante_kg, 30);
+  assert.equal(r.body.secado.neto_kg, 0);
+  assert.equal(r.body.secado.se_compensan, true);
+  assert.match(r.body.secado.nota, /se atribuyó al bache equivocado/);
+});
+
+test('cuando NO se compensan, lo dice distinto', async () => {
+  // Dos baches a los que les falta y a nadie le sobra: eso no es
+  // atribución entre baches.
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 400, 100),
+    LOT('c', '26-003', 400, 100), LOT('d', '26-004', 400, 100),
+    LOT('e', '26-005', 400, 70), LOT('f', '26-006', 400, 70),
+  ]});
+  const r = await get(seed);
+  assert.ok(r.body.secado.neto_kg < 0, `neto ${r.body.secado.neto_kg}`);
+  assert.equal(r.body.secado.exceso_kg, 0);
+  assert.equal(r.body.secado.se_compensan, false);
+  assert.match(r.body.secado.nota, /NO se compensa/);
+});
+
+test('el neto cuenta TODOS los baches, no solo los que pasan el umbral', async () => {
+  // Un bache 5 % abajo no sale como alerta, pero sus kg son reales y
+  // tienen que estar en el neto.
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 400, 100),
+    LOT('c', '26-003', 400, 100), LOT('d', '26-004', 400, 100),
+    LOT('e', '26-005', 400, 95),   // −5 kg, por debajo del umbral
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.secado.fuera_de_rango.length, 0, 'ninguna alerta');
+  assert.equal(r.body.secado.neto_kg, -5, 'pero el neto sí lo cuenta');
+  assert.equal(r.body.secado.baches_comparables, 5);
+});
+
+test('el neto avisa de su propio límite', async () => {
+  // Una pérdida pareja en toda la cohorte se la traga la mediana.
+  // Sin decirlo, el neto en cero se lee como "todo bien".
+  const r = await get(db());
+  assert.match(r.body.secado.nota_metodo, /NO vería una pérdida pareja/);
+});
+
+test('una cohorte de menos de cuatro no entra al neto', async () => {
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 700, 100),
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.secado.baches_comparables, 0);
+  assert.equal(r.body.secado.neto_kg, 0);
 });

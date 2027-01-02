@@ -197,9 +197,11 @@ const CANNED = {
   '/api/mass-balance': {
     cereza: { recibido: 1397718, consumido: 1394449, debe_quedar: 3269,
       contado: null, diferencia: null, estado: 'sin_conteo' },
-    secado: { baches: 413, kg_entrada: 1343882, kg_seco: 333104,
+    secado: { baches: 413, baches_comparables: 410, kg_entrada: 1343882, kg_seco: 333104,
+      neto_kg: -1502, exceso_kg: 890, faltante_kg: 2392, se_compensan: false,
+      nota_metodo: 'El rendimiento esperado sale de la mediana de los baches… NO vería una pérdida pareja.',
       umbral_pct: 15, cohortes: [{ cohorte: 'Natural·cereza', baches: 312, conversion_mediana: 4.01 }],
-      nota: 'El rendimiento esperado sale de la mediana… no prueba nada.',
+      nota: 'Lo que falta NO se compensa con lo que sobra: la diferencia no se explica por atribución entre baches.',
       fuera_de_rango: [
         { code: '26-585', process_type: 'Natural', processing_stage: 'cereza',
           kg_entrada: 1000, kg_seco: 179, kg_seco_esperado: 248,
@@ -2188,11 +2190,17 @@ test('balance · sin conteo de patio NO dice que cuadra', async () => {
   assert.match(node.textContent || '', /no la compara contra nada/);
 });
 
-test('balance · el bloque de secado avisa que su total no prueba nada', async () => {
+test('balance · el secado separa el hallazgo de la advertencia del método', async () => {
+  // Pegadas se leen como una sola frase confusa: una habla del café,
+  // la otra de los límites de la referencia.
   const mod = await import(viewUrl('_balance-masas.js'));
   const node = mod.balanceMasas();
   await new Promise((r) => setTimeout(r, 0));
-  assert.match(node.textContent || '', /no prueba nada/);
+  assert.match(node.textContent || '', /NO se compensa/, 'el hallazgo');
+  assert.match(node.textContent || '', /NO vería una pérdida pareja/, 'el límite');
+  const metodo = node.querySelector('.ctrm-bl-nota.metodo');
+  assert.ok(metodo, 'la advertencia va en su propia línea, más tenue');
+  assert.doesNotMatch(metodo.textContent, /NO se compensa/);
 });
 
 test('balance · la tabla se queda en diez a la vista, con scroll propio', async () => {
@@ -2294,4 +2302,52 @@ test('balance · sin café sin respaldo, esas líneas no aparecen', async () => 
   await new Promise((r) => setTimeout(r, 0));
   assert.doesNotMatch(node.textContent || '', /Sin respaldo de despacho/);
   assert.doesNotMatch(node.textContent || '', /Saldo según el sistema/);
+});
+
+test('balance · el secado muestra el NETO en kg, no una cuenta de alertas', async () => {
+  // Si lo que sobra compensa lo que falta, el café cambió de bache y
+  // no se perdió. Contar alertas no distingue los dos casos.
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  const sec = [...node.querySelectorAll('.ctrm-st')].find((s) => /SECADO/i.test(s.textContent));
+  assert.match(sec.textContent, /-1\.502,00 kg/, 'el neto manda');
+  assert.match(sec.textContent, /neto · 1 bache fuera/);
+  // Y las dos caras en el detalle.
+  const txt = node.textContent || '';
+  assert.match(txt, /Les sobró/);
+  assert.match(txt, /Les faltó/);
+  assert.match(txt, /Baches comparables/);
+});
+
+test('balance · cuando se compensan, no se pinta como pérdida', async () => {
+  // Pintarlo rojo mandaría a buscar café que está, solo que en otro
+  // bache.
+  const prev = CANNED['/api/mass-balance'];
+  CANNED['/api/mass-balance'] = { ...prev, secado: { ...prev.secado,
+    neto_kg: 12, exceso_kg: 1450, faltante_kg: 1438, se_compensan: true,
+    nota: 'Lo que le sobra a unos es casi lo mismo que le falta a otros…' } };
+  try {
+    const mod = await import(viewUrl('_balance-masas.js'));
+    const node = mod.balanceMasas();
+    await new Promise((r) => setTimeout(r, 0));
+    const sec = [...node.querySelectorAll('.ctrm-st')].find((s) => /SECADO/i.test(s.textContent));
+    assert.match(sec.className, /warn/, 'no es rojo');
+    assert.doesNotMatch(sec.className, /bad/);
+    assert.match(sec.textContent, /se compensan/);
+  } finally { CANNED['/api/mass-balance'] = prev; }
+});
+
+test('balance · sin desviación ninguna, el secado queda en verde', async () => {
+  const prev = CANNED['/api/mass-balance'];
+  CANNED['/api/mass-balance'] = { ...prev, secado: { ...prev.secado,
+    neto_kg: 0, exceso_kg: 0, faltante_kg: 0, se_compensan: false, fuera_de_rango: [] } };
+  try {
+    const mod = await import(viewUrl('_balance-masas.js'));
+    const node = mod.balanceMasas();
+    await new Promise((r) => setTimeout(r, 0));
+    const sec = [...node.querySelectorAll('.ctrm-st')].find((s) => /SECADO/i.test(s.textContent));
+    assert.match(sec.className, /ok/);
+    assert.match(sec.textContent, /ningún bache fuera/);
+  } finally { CANNED['/api/mass-balance'] = prev; }
 });

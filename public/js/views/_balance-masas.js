@@ -42,9 +42,14 @@ function semaforo(d) {
     tarjeta('Cereza', estadoCereza(d.cereza), d.cereza.estado === 'sin_conteo'
       ? { grande: fmtKg2(d.cereza.debe_quedar), sub: 'debe quedar en patio · sin conteo físico' }
       : { grande: firmado(d.cereza.diferencia), sub: `${fmtKg2(d.cereza.contado)} contados` }),
+    // El neto en kg manda, no la cuenta de alertas: si lo que sobra
+    // compensa lo que falta, el café cambió de bache y no se perdió.
     tarjeta('Secado', estadoSecado(d.secado), {
-      grande: NUM0.format((d.secado.fuera_de_rango || []).length),
-      sub: `de ${NUM0.format(d.secado.baches)} baches fuera de su cohorte`,
+      grande: firmado(d.secado.neto_kg),
+      sub: (d.secado.fuera_de_rango || []).length > 0
+        ? `neto · ${NUM0.format(d.secado.fuera_de_rango.length)} `
+          + `${d.secado.fuera_de_rango.length === 1 ? 'bache' : 'baches'} fuera de su cohorte`
+        : 'neto · ningún bache fuera de su cohorte',
     }),
     tarjeta('Bodega', estadoBodega(d.bodega), d.bodega.diferencia == null
       ? { grande: fmtKg2(confiable(d.bodega)), sub: 'debe quedar · sin conteo aprobado' }
@@ -78,7 +83,12 @@ function estadoCereza(c) {
 }
 function estadoSecado(s) {
   const n = (s.fuera_de_rango || []).length;
-  return n === 0 ? OK : AVI;
+  if (n === 0 && Math.abs(s.neto_kg || 0) < 0.01) return OK;
+  // Si se compensan, el café cambió de bache: hay qué revisar, pero
+  // no es pérdida. Pintarlo rojo mandaría a buscar café que está.
+  if (s.se_compensan) return { clase: 'warn', icono: '≈', palabra: 'se compensan' };
+  if ((s.neto_kg || 0) < 0) return MAL;
+  return AVI;
 }
 function estadoBodega(b) {
   if (b.diferencia == null) return GRIS;
@@ -100,12 +110,16 @@ function detalle(d) {
       : null),
 
     bloque('2 · Secado', 'El rendimiento de cada bache contra los de su mismo proceso y etapa', [
-      ['·', 'Baches secos', NUM0.format(d.secado.baches)],
+      ['·', 'Baches comparables',
+        `${NUM0.format(d.secado.baches_comparables ?? d.secado.baches)} de ${NUM0.format(d.secado.baches)}`],
       ['·', 'Cereza que entró', fmtKg2(d.secado.kg_entrada)],
       ['·', 'Seco que salió', fmtKg2(d.secado.kg_seco)],
+      ['+', 'Les sobró', fmtKg2(d.secado.exceso_kg || 0)],
+      ['−', 'Les faltó', fmtKg2(d.secado.faltante_kg || 0)],
+      ['=', 'Neto', firmado(d.secado.neto_kg), true],
       ['!', `Fuera de su cohorte (±${d.secado.umbral_pct} %)`,
-        NUM0.format((d.secado.fuera_de_rango || []).length), true],
-    ], d.secado.nota),
+        NUM0.format((d.secado.fuera_de_rango || []).length)],
+    ], d.secado.nota, d.secado.nota_metodo),
 
     ...((d.secado.fuera_de_rango || []).length > 0 ? [tablaFuera(d.secado.fuera_de_rango)] : []),
 
@@ -181,7 +195,14 @@ function notaBodega(b) {
   return null;
 }
 
-function bloque(titulo, sub, filas, nota) {
+/**
+ * @param nota    el hallazgo: qué dicen estos números
+ * @param metodo  de dónde sale la referencia y qué NO puede ver.
+ *                Va aparte y más tenue: es una advertencia sobre el
+ *                método, no sobre el café. Pegada al hallazgo las dos
+ *                se leen como una sola frase confusa.
+ */
+function bloque(titulo, sub, filas, nota, metodo) {
   return el('div', { class: 'ctrm-card overflow-hidden' }, [
     el('div', { class: 'px-[18px] py-[12px] border-b border-sand' }, [
       el('p', { class: 'eyebrow', text: titulo }),
@@ -194,6 +215,7 @@ function bloque(titulo, sub, filas, nota) {
         el('span', { class: 'v', text: valor }),
       ])),
     ...(nota ? [el('p', { class: 'ctrm-bl-nota', text: nota })] : []),
+    ...(metodo ? [el('p', { class: 'ctrm-bl-nota metodo', text: metodo })] : []),
   ]);
 }
 
