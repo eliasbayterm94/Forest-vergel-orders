@@ -8,6 +8,7 @@
  *           .lte().gte().lt().gt().not(col,'is',null)
  *           .order().limit().single()/.maybeSingle()
  *   .from(t).insert(rows)[.select()[.single()]]
+ *   .from(t).upsert(rows, { onConflict: 'a,b' })[.select()]
  *   .from(t).update(patch).eq(...)[.select()[.single()/.maybeSingle()]]
  *   .from(t).delete().eq(...).in(...)
  *
@@ -108,6 +109,15 @@ function createFakeSupabase(tables = {}) {
       return this;
     }
     insert(rows) { this.op = 'insert'; this.payload = Array.isArray(rows) ? rows : [rows]; return this; }
+    upsert(rows, opts = {}) {
+      this.op = 'upsert';
+      this.payload = Array.isArray(rows) ? rows : [rows];
+      // onConflict llega como 'year,month': las columnas que hacen
+      // unica la fila. Sin esto el upsert insertaria duplicados y la
+      // prueba pasaria mientras la base real rechaza.
+      this.conflict = String(opts.onConflict || 'id').split(',').map((c) => c.trim());
+      return this;
+    }
     update(patch) { this.op = 'update'; this.payload = patch; return this; }
     delete() { this.op = 'delete'; return this; }
 
@@ -177,6 +187,29 @@ function createFakeSupabase(tables = {}) {
         db[this.table] = (db[this.table] || []).concat(inserted);
         if (!this._selectAfter) return { data: null, error: null };
         return { data: this._single ? inserted[0] : inserted, error: null };
+      }
+      if (this.op === 'upsert') {
+        if (insertFailures.has(this.table)) {
+          const message = insertFailures.get(this.table);
+          insertFailures.delete(this.table);
+          return { data: null, error: { message } };
+        }
+        db[this.table] = db[this.table] || [];
+        const out = [];
+        for (const fila of this.payload) {
+          const existente = db[this.table].find((r) =>
+            this.conflict.every((c) => String(r[c]) === String(fila[c])));
+          if (existente) {
+            Object.assign(existente, fila);
+            out.push(withGenerated(this.table, existente));
+          } else {
+            const nueva = withGenerated(this.table, { id: fila.id || crypto.randomUUID(), ...fila });
+            db[this.table].push(nueva);
+            out.push(nueva);
+          }
+        }
+        if (!this._selectAfter) return { data: null, error: null };
+        return { data: this._single ? out[0] : out, error: null };
       }
       if (this.op === 'update') {
         if (updateFailures.has(this.table)) {

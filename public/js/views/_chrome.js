@@ -68,6 +68,7 @@ const ADMIN_NAV = [
   { path: '/admin/inventario', label: 'Inventario',   icon: 'chart' },
   { path: '/calidad',          label: 'Calidad',      icon: 'star' },
   { path: '/kpi-planta',      label: 'KPI Planta',    icon: 'chart' },
+  { path: '/admin/metas',     label: 'Metas',         icon: 'calendar' },
   { path: '/admin/config',    label: 'Configuración', icon: 'book' },
 ];
 

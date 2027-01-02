@@ -173,6 +173,17 @@ const CANNED = {
         score: null, banda: null, status: 'Delivered' },
     ],
   },
+  '/api/kpi-targets-list': {
+    targets: [
+      { year: 2027, month: 1, kg_cherry_equivalent: 110000, rotation_days: 40,
+        kg_manual_override: 82681, manual_reason: 'Producción real de enero' },
+      { year: 2027, month: 2, kg_cherry_equivalent: 110000, rotation_days: 40,
+        kg_manual_override: null, manual_reason: null },
+      { year: 2027, month: 3, kg_cherry_equivalent: 110000, rotation_days: 40,
+        kg_manual_override: null, manual_reason: null },
+    ],
+  },
+  '/api/kpi-targets-save': { saved: [], year: 2027 },
   '/api/lot-quality-list': {
     desde: '2026-10-01', hasta: '2026-12-31', rol: 'forest',
     total: 2, sin_forest: 1, sin_finca: 2, kg_sin_forest: 1566,
@@ -1309,4 +1320,115 @@ test('calidad · Enter baja a la siguiente fila', async () => {
   inputs[1].dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
   assert.equal(node.ownerDocument.activeElement, inputs[0], 'la flecha sube');
   node.remove();
+});
+
+
+// ── Las metas: lo que define contra qué se mide ─────────────────
+
+test('admin-metas · los doce meses, con totales por trimestre y año', async () => {
+  const mod = await import(viewUrl('admin-metas.js'));
+  const node = await mod.adminMetasView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  for (const m of ['enero', 'junio', 'diciembre']) assert.match(txt, new RegExp(m));
+  for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) assert.match(txt, new RegExp(q));
+  // Q1 tiene tres meses de 110.000
+  assert.match(txt, /330\.000/);
+  assert.match(txt, /3 de 12/, 'dice cuántos meses tienen meta');
+});
+
+test('admin-metas · prorratear reparte los KG, NO los días', async () => {
+  // Una meta de 30 días no son 10 días por mes: es un techo, no un
+  // total que se divide.
+  const mod = await import(viewUrl('admin-metas.js'));
+  const node = await mod.adminMetasView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+
+  const entrada = [...node.querySelectorAll('input')]
+    .find((i) => (i.getAttribute('aria-label') || '').includes('Meta total de Q2'));
+  // Hay cuatro botones que dicen lo mismo: hay que tomar el de Q2.
+  const btn = node.querySelector('button[data-q="2"]');
+  assert.ok(entrada && btn);
+
+  const diasAntes = [...node.querySelectorAll('input')]
+    .filter((i) => (i.getAttribute('aria-label') || '').startsWith('Días de rotación'))
+    .map((i) => i.value);
+
+  entrada.value = '840000';
+  btn.click();
+
+  const abril = [...node.querySelectorAll('input')]
+    .find((i) => (i.getAttribute('aria-label') || '') === 'Meta kg de abril');
+  assert.equal(abril.value, '280000', '840.000 entre tres');
+
+  const diasDespues = [...node.querySelectorAll('input')]
+    .filter((i) => (i.getAttribute('aria-label') || '').startsWith('Días de rotación'))
+    .map((i) => i.value);
+  assert.deepEqual(diasDespues, diasAntes, 'los días NO se tocaron');
+});
+
+test('admin-metas · el motivo se apaga si no hay cifra a mano', async () => {
+  // Un motivo sin cifra dice que hay algo cargado a mano donde no lo
+  // hay: el tablero mostraría "cargado a mano" sobre un calculado.
+  const mod = await import(viewUrl('admin-metas.js'));
+  const node = await mod.adminMetasView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+
+  const motivoEnero = [...node.querySelectorAll('input')]
+    .find((i) => (i.getAttribute('aria-label') || '') === 'Motivo de enero');
+  const motivoFebrero = [...node.querySelectorAll('input')]
+    .find((i) => (i.getAttribute('aria-label') || '') === 'Motivo de febrero');
+  assert.equal(motivoEnero.disabled, false, 'enero SÍ tiene cifra a mano');
+  assert.equal(motivoFebrero.disabled, true, 'febrero no');
+
+  // Y al borrar la cifra de enero, su motivo se apaga y se vacía.
+  const realEnero = [...node.querySelectorAll('input')]
+    .find((i) => (i.getAttribute('aria-label') || '') === 'Producción real de enero');
+  realEnero.value = '';
+  realEnero.dispatchEvent(new win.Event('input', { bubbles: true }));
+  assert.equal(motivoEnero.disabled, true);
+  assert.equal(motivoEnero.value, '');
+});
+
+test('admin-metas · la rotación del trimestre es la MÁS EXIGENTE, no la suma', async () => {
+  const mod = await import(viewUrl('admin-metas.js'));
+  const node = await mod.adminMetasView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+
+  const dias = [...node.querySelectorAll('input')]
+    .filter((i) => (i.getAttribute('aria-label') || '').startsWith('Días de rotación'));
+  dias[0].value = '40'; dias[0].dispatchEvent(new win.Event('input', { bubbles: true }));
+  dias[1].value = '35'; dias[1].dispatchEvent(new win.Event('input', { bubbles: true }));
+  dias[2].value = '30'; dias[2].dispatchEvent(new win.Event('input', { bubbles: true }));
+
+  const txt = node.textContent || '';
+  assert.match(txt, /30 d/, 'la más exigente');
+  assert.ok(!/105 d/.test(txt), 'NO la suma');
+});
+
+test('admin-metas · cambiar de año con cambios sin guardar PREGUNTA', async () => {
+  const mod = await import(viewUrl('admin-metas.js'));
+  const node = await mod.adminMetasView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+
+  const kg = [...node.querySelectorAll('input')]
+    .find((i) => (i.getAttribute('aria-label') || '') === 'Meta kg de enero');
+  kg.value = '999999';
+  kg.dispatchEvent(new win.Event('input', { bubbles: true }));
+
+  let preguntó = false;
+  const orig = win.confirm;
+  win.confirm = (m) => { preguntó = /sin guardar/.test(m); return false; };
+  try {
+    const chips = [...node.querySelectorAll('.ctrm-chip')];
+    const otro = chips.find((c) => c.textContent !== String(new Date().getUTCFullYear()));
+    otro.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(preguntó);
+  } finally { win.confirm = orig; }
 });

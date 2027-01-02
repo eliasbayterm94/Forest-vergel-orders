@@ -12,7 +12,8 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
   try {
     const sb = getSupabase();
     let query = sb.from('monthly_kpi_targets')
-      .select('year, month, kg_cherry_equivalent, rotation_days, updated_by, updated_at')
+      .select('year, month, kg_cherry_equivalent, rotation_days, '
+        + 'kg_manual_override, manual_reason, updated_by, updated_at')
       .order('year', { ascending: false }).order('month', { ascending: true });
     if (q.year) query = query.eq('year', Number(q.year));
     const { data, error } = await query;

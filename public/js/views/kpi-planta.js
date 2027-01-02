@@ -246,6 +246,9 @@ function bandaMetas(r) {
         el('span', { class: 'm-tit', text: `Meta ${r.year} · producción` }),
         el('span', { class: 'm-nota',
           text: 'Sin metas cargadas para este año. El tablero mide el avance, pero no contra qué.' }),
+        // El que ve esto es quien puede arreglarlo: se le pone el
+        // camino, en vez de dejarlo buscando dónde se cargan.
+        el('a', { class: 'ctrm-chip ml-auto', href: '#/admin/metas', text: 'Cargar metas' }),
       ]),
     ]);
   }
