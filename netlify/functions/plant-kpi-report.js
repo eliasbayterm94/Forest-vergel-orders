@@ -73,12 +73,23 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
     }
 
     // ── Los baches ─────────────────────────────────────────────
+    // Acotados al año pedido y al anterior. Sin este filtro se traia
+    // la historia completa en cada clic, y crece todos los dias.
+    //
+    // El año anterior entra porque la rotacion cuenta los baches
+    // DESPACHADOS en el periodo, y uno puede haber entrado antes de
+    // enero. Doce meses de margen sobre un proceso de ~30 dias es
+    // holgado de sobra.
+    const desdeLotes = `${year - 1}-01-01`;
+    const hastaLotes = `${year + 1}-01-01`;
     const { data: lots, error: lotErr } = await sb
       .from('production_lots')
       .select('id, bache_code, process_type, processing_stage, kg_input_initial, '
         + 'kg_dried_output, final_humidity, start_date, ready_date, status')
       .in('status', ['InFermentation', 'Drying', 'Resting', 'Ready', 'Delivered'])
-      .eq('is_blend', false);
+      .eq('is_blend', false)
+      .gte('start_date', desdeLotes)
+      .lt('start_date', hastaLotes);
     if (lotErr) throw new Error(lotErr.message);
     let all = (lots || []).filter((l) => (l.lot_kind || 'main') === 'main');
 
@@ -90,39 +101,64 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
     // ── El primer despacho confirmado de cada bache ────────────
     // Un bache despachado en varios envíos cierra con el PRIMERO: es
     // el día en que el café empezó a salir de planta.
+    //
+    // Se piden primero los ENVIOS del año y despues sus lineas. Traer
+    // shipment_lots entero con su join era lo mas caro del endpoint:
+    // cada vinculo de despacho jamas creado, en cada clic.
     const despacho = new Map();
     {
-      const { data: links, error } = await sb
-        .from('shipment_lots')
-        .select('production_lot_id, shipments(shipment_date, status)');
-      if (error) throw new Error(error.message);
-      for (const r of links || []) {
-        const sh = r.shipments || {};
-        if (sh.status && sh.status !== 'confirmed') continue;
-        if (!sh.shipment_date) continue;
-        const prev = despacho.get(r.production_lot_id);
-        if (!prev || sh.shipment_date < prev) despacho.set(r.production_lot_id, sh.shipment_date);
+      const { data: envios, error: e1 } = await sb
+        .from('shipments')
+        .select('id, shipment_date')
+        .eq('status', 'confirmed')
+        .gte('shipment_date', `${year}-01-01`)
+        .lt('shipment_date', `${year + 1}-01-01`);
+      if (e1) throw new Error(e1.message);
+      const fechaDe = new Map((envios || []).map((e) => [e.id, e.shipment_date]));
+
+      if (fechaDe.size > 0) {
+        const { data: links, error: e2 } = await sb
+          .from('shipment_lots')
+          .select('production_lot_id, shipment_id')
+          .in('shipment_id', [...fechaDe.keys()]);
+        if (e2) throw new Error(e2.message);
+        for (const r of links || []) {
+          const fecha = fechaDe.get(r.shipment_id);
+          if (!fecha) continue;
+          const prev = despacho.get(r.production_lot_id);
+          if (!prev || fecha < prev) despacho.set(r.production_lot_id, fecha);
+        }
       }
     }
 
     // ── Los puntajes de Forest ─────────────────────────────────
+    // Sin .in(ids): con 600 baches eso manda 22 KB de UUID en la
+    // URL. Se traen todos los de Forest (unos cientos) y se filtran
+    // aca, que es mas barato que la URL gigante.
     const scores = new Map();
     if (all.length > 0) {
+      const vivos = new Set(all.map((l) => l.id));
       const { data, error } = await sb
         .from('lot_quality_scores')
         .select('production_lot_id, source, score, cupped_on')
-        .in('production_lot_id', all.map((l) => l.id))
         .eq('source', 'forest')              // el de Forest es el que cuenta
         .is('lot_partial_id', null);
       if (error && !isMissingTable(error)) throw new Error(error.message);
-      for (const r of data || []) scores.set(r.production_lot_id, num(r.score));
+      for (const r of data || []) {
+        if (vivos.has(r.production_lot_id)) scores.set(r.production_lot_id, num(r.score));
+      }
     }
 
     const ctx = { year, all, byId, despacho, scores, metaMes };
 
     // ── Los cuatro trimestres, para la franja del año ──────────
+    // Se guarda el calculo crudo: el trimestre elegido es uno de
+    // estos cuatro, y calcularlo otra vez era un sexto recorrido de
+    // todos los baches en cada clic.
+    const crudos = {};
     const trimestres = [1, 2, 3, 4].map((n) => {
       const r = periodo(ctx, QUARTER_MONTHS[n]);
+      crudos[n] = r;
       return {
         quarter: n,
         bono: r.bono,
@@ -151,6 +187,7 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
     // el numero con el que se cierra, y sumarlo a mano desde cuatro
     // tarjetas no es ver una meta.
     const anual = periodo(ctx, [1,2,3,4,5,6,7,8,9,10,11,12]);
+    crudos.anio = anual;
     const resumenAnual = {
       meta: anual.meta,
       produccion: {
@@ -173,8 +210,11 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
     };
 
     // ── El periodo elegido, con detalle ────────────────────────
+    // El detalle es lo unico que falta del periodo elegido: lo demas
+    // ya se calculo arriba.
     const meses = quarter ? QUARTER_MONTHS[quarter] : [1,2,3,4,5,6,7,8,9,10,11,12];
-    const sel = periodo(ctx, meses, { detalle: true });
+    const base = crudos[quarter || 'anio'];
+    const sel = { ...base, baches: detalleDe(ctx, meses, base) };
 
     return ok({
       year, quarter, desde: sel.desde, hasta: sel.hasta,
@@ -201,7 +241,7 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
  * Los tres indicadores de un periodo, desde lo que ya está en memoria.
  * No toca la base: el endpoint lee una vez y esto se llama cinco veces.
  */
-function periodo(ctx, meses, { detalle = false } = {}) {
+function periodo(ctx, meses) {
   const { year, all, byId, despacho, scores, metaMes } = ctx;
   const from = `${year}-${String(meses[0]).padStart(2, '0')}-01`;
   const ultimo = meses[meses.length - 1];
@@ -290,37 +330,66 @@ function periodo(ctx, meses, { detalle = false } = {}) {
 
   const out = { desde: from, hasta: to, meta, produccion, rotacion, calidad, bono, premio };
 
-  if (detalle) {
-    // Una fila por bache que toque CUALQUIERA de los tres: entro,
-    // salio en seco o se despacho en el periodo.
-    const vistos = new Map();
-    const sumar = (l) => { if (l && !vistos.has(l.id)) vistos.set(l.id, l); };
-    entraron.forEach(sumar);
-    salieron.forEach(sumar);
-    for (const lotId of diasPorLote.keys()) sumar(byId.get(lotId));
-    out.baches = [...vistos.values()].map((l) => {
-      const d = diasPorLote.get(l.id);
-      const score = scores.has(l.id) ? scores.get(l.id) : null;
-      const ajustado = score === null ? null : round2(score - humedad.castigo);
-      return {
-        id: l.id,
-        bache_code: l.bache_code,
-        process_type: l.process_type,
-        processing_stage: l.processing_stage,
-        start_date: l.start_date,
-        ready_date: l.ready_date,
-        shipped_date: d ? d.salida : null,
-        dias: d ? d.dias : null,
-        kg_cereza_equivalente: round2(cherryEquivalent(l.kg_input_initial, l.processing_stage)),
-        kg_dried_output: num(l.kg_dried_output),
-        final_humidity: num(l.final_humidity),
-        score,
-        banda: bandaDe(ajustado),
-        status: l.status,
-      };
-    }).sort((a, b) => String(a.bache_code).localeCompare(String(b.bache_code), 'es', { numeric: true }));
-  }
   return out;
+}
+
+/**
+ * El detalle bache por bache del periodo.
+ *
+ * Vive aparte de periodo() porque solo el periodo ELEGIDO lo
+ * necesita: calcularlo para los cuatro trimestres seria cuatro
+ * veces el trabajo para tres listas que nadie mira.
+ *
+ * Recalcula tres filtros sobre los baches ya cargados, que es un
+ * recorrido barato — no vuelve a la base.
+ */
+function detalleDe(ctx, meses, base) {
+  const { all, byId, despacho, scores } = ctx;
+  const from = base.desde;
+  const to = base.hasta;
+  const castigo = (base.calidad && base.calidad.humedad && base.calidad.humedad.castigo) || 0;
+
+  // Una fila por bache que toque CUALQUIERA de los tres: entro,
+  // salio en seco o se despacho en el periodo.
+  const vistos = new Map();
+  const sumar = (l) => { if (l && !vistos.has(l.id)) vistos.set(l.id, l); };
+  for (const l of all) {
+    if (l.start_date >= from && l.start_date < to) sumar(l);
+    if (l.ready_date >= from && l.ready_date < to) sumar(l);
+  }
+  const salida = new Map();
+  for (const [lotId, fecha] of despacho) {
+    if (!(fecha >= from && fecha < to)) continue;
+    const l = byId.get(lotId);
+    if (!l) continue;
+    sumar(l);
+    if (l.start_date) {
+      const dias = Math.round((Date.parse(fecha) - Date.parse(l.start_date)) / 86400000);
+      salida.set(lotId, { fecha, dias: Number.isFinite(dias) && dias >= 0 ? dias : null });
+    } else salida.set(lotId, { fecha, dias: null });
+  }
+
+  return [...vistos.values()].map((l) => {
+    const d = salida.get(l.id);
+    const score = scores.has(l.id) ? scores.get(l.id) : null;
+    const ajustado = score === null ? null : round2(score - castigo);
+    return {
+      id: l.id,
+      bache_code: l.bache_code,
+      process_type: l.process_type,
+      processing_stage: l.processing_stage,
+      start_date: l.start_date,
+      ready_date: l.ready_date,
+      shipped_date: d ? d.fecha : null,
+      dias: d ? d.dias : null,
+      kg_cereza_equivalente: round2(cherryEquivalent(l.kg_input_initial, l.processing_stage)),
+      kg_dried_output: num(l.kg_dried_output),
+      final_humidity: num(l.final_humidity),
+      score,
+      banda: bandaDe(ajustado),
+      status: l.status,
+    };
+  }).sort((a, b) => String(a.bache_code).localeCompare(String(b.bache_code), 'es', { numeric: true }));
 }
 
 /** En qué banda cae un puntaje ya ajustado por humedad. */

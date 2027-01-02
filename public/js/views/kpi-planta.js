@@ -72,16 +72,33 @@ export async function kpiPlantaView() {
   const filtros = el('div', { class: 'flex flex-wrap items-end gap-4' });
   let cargando = false;
 
+  // Volver a un trimestre ya visto no tiene por qué pedir nada: los
+  // datos del año no cambian mientras uno los mira. Sin esto, cada
+  // clic en la franja era una llamada completa.
+  const cache = new Map();
+  const clave = () => [estado.year, estado.quarter ?? 'anio', estado.process ?? ''].join('|');
+
   async function load() {
     if (cargando) return;
+    const k = clave();
+    if (cache.has(k)) {
+      clear(panel);
+      panel.append(...render(cache.get(k), estado, load));
+      pintarFiltros();
+      return;
+    }
     cargando = true;
+    // Se deja lo anterior en pantalla, atenuado, en vez de vaciarlo:
+    // un panel en blanco se siente más lento que uno que espera.
     panel.setAttribute('aria-busy', 'true');
+    panel.style.opacity = '.55';
     try {
       const r = await api.plantKpiReport({
         year: String(estado.year),
         ...(estado.quarter ? { quarter: String(estado.quarter) } : {}),
         ...(estado.process ? { process: estado.process } : {}),
       });
+      cache.set(k, r);
       clear(panel);
       panel.append(...render(r, estado, load));
     } catch (e) {
@@ -90,6 +107,7 @@ export async function kpiPlantaView() {
     } finally {
       cargando = false;
       panel.removeAttribute('aria-busy');
+      panel.style.opacity = '';
       pintarFiltros();
     }
   }
@@ -100,7 +118,7 @@ export async function kpiPlantaView() {
     const anios = [estado.year - 1, estado.year, estado.year + 1];
     filtros.append(
       grupoChips('Año', anios.map((y) => ({ v: y, t: String(y) })),
-        estado.year, (v) => { estado.year = v; estado.banda = null; load(); }),
+        estado.year, (v) => { estado.year = v; estado.banda = null; cache.clear(); load(); }),
       grupoChips('Periodo',
         [{ v: null, t: 'Año' }, ...TRIMESTRES.map((t) => ({ v: t.q, t: `Q${t.q}` }))],
         estado.quarter, (v) => { estado.quarter = v; estado.banda = null; load(); }, true),

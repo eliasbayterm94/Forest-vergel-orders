@@ -23,6 +23,7 @@ function db(extra = {}) {
     ],
     production_lots: [],
     shipment_lots: [],
+    shipments: [],
     lot_quality_scores: [],
     ...extra,
   });
@@ -71,12 +72,14 @@ test('producción mira la fecha de ENTRADA, no la de salida', async () => {
 test('rotación: del día que entra al PRIMER despacho', async () => {
   const r = await call(db({
     production_lots: [{ ...LOT, id: 'a', bache_code: 'A', start_date: '2027-01-01' }],
-    shipment_lots: [
-      { shipment_id: 's2', production_lot_id: 'a',
-        shipments: { shipment_date: '2027-02-20', status: 'confirmed' } },
+    shipments: [
+      { id: 's2', shipment_date: '2027-02-20', status: 'confirmed' },
       // Este es anterior: es el que cuenta.
-      { shipment_id: 's1', production_lot_id: 'a',
-        shipments: { shipment_date: '2027-02-01', status: 'confirmed' } },
+      { id: 's1', shipment_date: '2027-02-01', status: 'confirmed' },
+    ],
+    shipment_lots: [
+      { shipment_id: 's2', production_lot_id: 'a' },
+      { shipment_id: 's1', production_lot_id: 'a' },
     ],
   }));
   assert.equal(r.body.rotacion.baches, 1);
@@ -87,8 +90,8 @@ test('rotación: del día que entra al PRIMER despacho', async () => {
 test('un despacho en borrador no cierra la rotación', async () => {
   const r = await call(db({
     production_lots: [{ ...LOT, id: 'a', bache_code: 'A' }],
-    shipment_lots: [{ shipment_id: 's1', production_lot_id: 'a',
-      shipments: { shipment_date: '2027-02-01', status: 'draft' } }],
+    shipments: [{ id: 's1', shipment_date: '2027-02-01', status: 'draft' }],
+    shipment_lots: [{ shipment_id: 's1', production_lot_id: 'a' }],
   }));
   assert.equal(r.body.rotacion.baches, 0);
   assert.equal(r.body.rotacion.cumple, null, 'sin lotes cerrados no hay qué medir');
@@ -299,10 +302,8 @@ test('el detalle incluye al despachado aunque no haya entrado en el trimestre', 
     production_lots: [
       { ...LOT, id: 'a', bache_code: '26-900', start_date: '2026-11-01', ready_date: '2026-12-15' },
     ],
-    shipment_lots: [
-      { id: 's1', production_lot_id: 'a',
-        shipments: { shipment_date: '2027-02-10', status: 'confirmed' } },
-    ],
+    shipments: [{ id: 'sh1', shipment_date: '2027-02-10', status: 'confirmed' }],
+    shipment_lots: [{ id: 's1', production_lot_id: 'a', shipment_id: 'sh1' }],
   }));
   const codes = r.body.baches.map((b) => b.bache_code);
   assert.ok(codes.includes('26-900'), 'el despacho lo trae al periodo');
@@ -416,7 +417,8 @@ test('pasarse de la meta NO deja "faltan -50.000 kg"', async () => {
 test('sin metas cargadas, lo que falta es null y no cero', async () => {
   // Cero se lee como "ya llegaste". Son cosas distintas.
   const r = await call(createFakeSupabase({
-    monthly_kpi_targets: [], production_lots: [], shipment_lots: [], lot_quality_scores: [],
+    monthly_kpi_targets: [], production_lots: [], shipment_lots: [],
+    shipments: [], lot_quality_scores: [],
   }));
   assert.equal(r.body.anio.produccion.falta, null);
 });
@@ -472,4 +474,52 @@ test('el año suma SALARIOS, no promedia porcentajes', async () => {
   }));
   assert.equal(r.body.anio.salarios, 0, 'ningún trimestre alcanzó nivel');
   assert.ok(r.body.anio.bono_promedio > 0, 'pero el cumplimiento promedio no es cero');
+});
+
+// ── Lo que el endpoint NO trae ──────────────────────────────────
+//
+// Cada clic en un trimestre es una llamada nueva. Sin acotar, traia
+// la historia completa de baches y CADA vinculo de despacho jamas
+// creado — y eso crece todos los dias.
+
+test('no trae baches de años lejanos', async () => {
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'viejo', bache_code: '24-001', start_date: '2024-03-01', ready_date: '2024-04-01' },
+      { ...LOT, id: 'a', bache_code: '27-001' },
+    ],
+  }));
+  const codes = (r.body.baches || []).map((b) => b.bache_code);
+  assert.ok(!codes.includes('24-001'), 'el de 2024 no entra al pedir 2027');
+});
+
+test('SÍ trae el del año anterior: pudo despacharse en enero', async () => {
+  // La rotacion cuenta los DESPACHADOS en el periodo, y uno puede
+  // haber entrado en diciembre del año pasado.
+  const r = await call(db({
+    production_lots: [
+      { ...LOT, id: 'a', bache_code: '26-900', start_date: '2026-12-15', ready_date: '2026-12-28' },
+    ],
+    shipments: [{ id: 'sh1', shipment_date: '2027-01-20', status: 'confirmed' }],
+    shipment_lots: [{ production_lot_id: 'a', shipment_id: 'sh1' }],
+  }));
+  assert.equal(r.body.rotacion.baches, 1);
+  assert.equal(r.body.rotacion.dias_promedio, 36);
+});
+
+test('solo pide los envios del año, no todos los del historial', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001' }],
+    shipments: [
+      { id: 'viejo', shipment_date: '2025-06-01', status: 'confirmed' },
+      { id: 'sh1', shipment_date: '2027-02-10', status: 'confirmed' },
+    ],
+    shipment_lots: [
+      { production_lot_id: 'a', shipment_id: 'viejo' },
+      { production_lot_id: 'a', shipment_id: 'sh1' },
+    ],
+  }));
+  // El envio de 2025 no existe para este año: el despacho que cuenta
+  // es el de febrero, no el viejo.
+  assert.equal(r.body.baches.find((b) => b.bache_code === '27-001').shipped_date, '2027-02-10');
 });
