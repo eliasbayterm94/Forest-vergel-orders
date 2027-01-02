@@ -1777,7 +1777,7 @@ test('costeo · una causa sin nada pendiente no se puede abrir', async () => {
   await new Promise((r) => setTimeout(r, 0));
   const sinTarifa = [...node.querySelectorAll('.ctrm-causa')]
     .find((b) => /Sin tarifa/.test(b.textContent));
-  assert.equal(sinTarifa.querySelector('.c-sel').disabled, true);
+  assert.equal(sinTarifa.querySelector('.c-sel').getAttribute('aria-disabled'), 'true');
   assert.match(sinTarifa.textContent, /nada pendiente/);
 });
 
@@ -1920,15 +1920,42 @@ test('costeo · la acción NO va dentro del botón de la fila', async () => {
   assert.ok(costear.querySelector('.c-ac button'), 'la acción es un botón propio');
 });
 
-test('costeo · la grilla no va sobre el <button>, sino adentro', async () => {
-  // WebKit no respeta display:grid ni flex en un <button>: mete los
-  // hijos en una caja anónima y se encinan unos sobre otros.
+test('costeo · ningún <button> maqueta la fila', async () => {
+  // WebKit no calcula bien el alto de un <button> que contiene
+  // maquetación: el contenido se le sale por debajo y la acción
+  // quedaba dibujada sobre la línea de kg. Dos intentos se perdieron
+  // ahí, así que esto queda amarrado.
   const mod = await import(viewUrl('admin-costeo.js'));
   const node = await mod.adminCosteoView({ session: SESSIONS.admin });
   await new Promise((r) => setTimeout(r, 0));
-  for (const sel of node.querySelectorAll('.ctrm-causa .c-sel')) {
-    const dentro = sel.firstElementChild;
-    assert.equal(dentro && dentro.className, 'c-in',
-      'el botón lleva un envoltorio que es quien maqueta');
+  for (const fila of node.querySelectorAll('.ctrm-causa')) {
+    assert.notEqual(fila.tagName, 'BUTTON', 'la fila es un div');
+    const sel = fila.querySelector('.c-sel');
+    assert.notEqual(sel.tagName, 'BUTTON', 'elegir la causa es un div con role=button');
+    assert.equal(sel.getAttribute('role'), 'button');
   }
+});
+
+test('costeo · elegir la causa responde al teclado', async () => {
+  // Un <div role="button"> no lo hace solo.
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const corta = [...node.querySelectorAll('.ctrm-causa')]
+    .find((f) => /Materia corta/.test(f.textContent));
+  const sel = corta.querySelector('.c-sel');
+  assert.equal(sel.getAttribute('tabindex'), '0', 'se puede tabular hasta él');
+  sel.dispatchEvent(new node.ownerDocument.defaultView.KeyboardEvent(
+    'keydown', { key: 'Enter', bubbles: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(node.textContent || '', /26-722/, 'Enter la abre');
+});
+
+test('costeo · una causa apagada no se puede tabular', async () => {
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const sinTarifa = [...node.querySelectorAll('.ctrm-causa')]
+    .find((f) => /Sin tarifa/.test(f.textContent));
+  assert.equal(sinTarifa.querySelector('.c-sel').getAttribute('tabindex'), '-1');
 });

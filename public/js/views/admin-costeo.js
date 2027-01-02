@@ -65,11 +65,17 @@ export async function adminCosteoView() {
       // <button> es HTML invalido, y WebKit lo reubica y lo termina
       // dibujando encima del resto. Elegir la causa es su propio
       // boton, hermano de la accion, no su padre.
-      const sel = el('button', {
-        type: 'button',
+      // NO es un <button>. WebKit no calcula bien el alto de un
+      // <button> que contiene maquetacion, y el contenido se le sale
+      // por debajo: en el iPhone la accion quedaba dibujada sobre la
+      // linea de kg. Un <div> se mide igual en todos los motores.
+      const vivo = c.baches > 0;
+      const sel = el('div', {
         class: 'c-sel',
+        role: 'button',
+        tabindex: vivo ? '0' : '-1',
         'aria-pressed': on ? 'true' : 'false',
-        disabled: c.baches === 0,
+        'aria-disabled': vivo ? 'false' : 'true',
       }, [
         // Y el <span> interno tampoco sobra: WebKit ignora
         // display:grid y flex en un <button> y encina los hijos.
@@ -81,8 +87,13 @@ export async function adminCosteoView() {
           el('span', { class: 'c-kg', text: kgDe(c) }),
         ]),
       ]);
-      if (c.baches > 0) {
-        sel.addEventListener('click', () => { estado.causa = c.clave; estado.sel.clear(); pintar(); });
+      if (vivo) {
+        const elegir = () => { estado.causa = c.clave; estado.sel.clear(); pintar(); };
+        sel.addEventListener('click', elegir);
+        // Un <div role="button"> no responde solo al teclado.
+        sel.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); elegir(); }
+        });
       }
       return el('div', { class: `ctrm-causa${on ? ' is-on' : ''}` }, [
         sel,

@@ -861,23 +861,25 @@
         /* Cinco columnas no caben en 390 px: se encimaban unas sobre
            otras y el boton tapaba los kg. En vertical cada cosa toma
            su linea, con el numero de causa como sangria. */
-        .ctrm-causa{ grid-template-columns:1fr; gap:0; }
-        .ctrm-causa .c-sel{ padding:13px 16px 4px; }
-        .ctrm-causa .c-ac{ padding:0 16px 13px; }
-        .ctrm-causa .c-in{
-          display:flex; flex-wrap:wrap; align-items:center;
-          gap:5px 8px;
-        }
-        .ctrm-causa .c-num{ flex:0 0 auto; }
-        .ctrm-causa .c-tit{ flex:1 1 calc(100% - 34px); min-width:0; }
+        /* FLUJO DE BLOQUE PURO, a proposito.
+           Nada de grid ni flex aca: dos motores distintos ya me
+           encimaron esta fila, y el texto normal apilado no se puede
+           encimar en ninguno. El unico elemento posicionado es el
+           numero, que tiene tamanio fijo y vive en la sangria que le
+           deja el padding — no puede tapar texto.
+           Si esto se "mejora" a grid, se vuelve a romper en iPhone. */
+        .ctrm-causa{ display:block; }
+        .ctrm-causa .c-sel{ display:block; position:relative; padding:13px 16px 2px 50px; }
+        .ctrm-causa .c-in{ display:block; }
+        .ctrm-causa .c-num{ position:absolute; left:16px; top:14px; }
+        .ctrm-causa .c-tit{ display:block; }
         .ctrm-causa .c-nb,
-        .ctrm-causa .c-kg{ flex:0 0 auto; text-align:left; }
-        .ctrm-causa .c-nb{ margin-left:34px; }
+        .ctrm-causa .c-kg{ display:inline; text-align:left; }
         /* Un "3" suelto no dice nada sin el encabezado de la columna. */
         .ctrm-causa .c-nb::after{ content:' ' attr(data-label); color:var(--ink-500); }
         .ctrm-causa.is-on .c-nb::after{ color:rgba(255,255,255,.75); }
-        .ctrm-causa .c-kg::before{ content:'· '; color:var(--ink-300); }
-        .ctrm-causa .c-ac{ margin-left:34px; text-align:left; }
+        .ctrm-causa .c-kg::before{ content:' · '; color:var(--ink-300); }
+        .ctrm-causa .c-ac{ display:block; text-align:left; padding:6px 16px 13px 50px; }
       }
 
       /* ── Panel de "qué falta" ──────────────────────────────────
