@@ -160,6 +160,16 @@ function qualityScore(lots, { humidityPenalty = 0 } = {}) {
  * mover a la gente.
  *
  * El seco se sigue reportando aparte, para no perder la señal.
+ *
+ * ── LO QUE NO SE IMPLEMENTA, A PROPOSITO ──────────────────────
+ * El documento trae una SEGUNDA regla de ajuste: −1 punto SCA por
+ * factor de rendimiento sobre el limite (naturales > 140, honeys >
+ * 105, lavados > 94), proporcional a los kg fuera de rango.
+ *
+ * NO se aplica. Es una decision del negocio, no un olvido: si lees
+ * el PDF y ves que falta, no la agregues sin preguntar. Ahora que
+ * la calidad MULTIPLICA el bono, bajar puntajes puede tumbar un
+ * nivel entero y dejar un trimestre en cero.
  */
 const HUMIDITY_MIN = 10;   // referencia: bajo esto se reporta, no castiga
 const HUMIDITY_MAX = 12;   // sobre esto SÍ castiga

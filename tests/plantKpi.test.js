@@ -302,3 +302,17 @@ test('sin ningún dato no revienta', () => {
   assert.equal(r.salarios, 0);
   assert.equal(r.sin_calidad_medida, true);
 });
+
+test('el factor de rendimiento NO castiga el puntaje', () => {
+  // Decision del negocio, no un olvido: el documento trae la regla
+  // (naturales > 140, honeys > 105, lavados > 94) y se dejo fuera.
+  // Esta prueba existe para que nadie la "arregle" al leer el PDF.
+  const lots = [
+    { kg: 500, score: 88, humidity: 11, factor_rendimiento: 366 },
+    { kg: 500, score: 88, humidity: 11, factor_rendimiento: 90 },
+  ];
+  const q = qualityScore(lots, { humidityPenalty: humidityPenalty(lots).castigo });
+  const n3 = q.niveles.find((n) => n.nivel === 3);
+  assert.equal(n3.kg, 1000, 'los dos cuentan igual, pese al factor');
+  assert.equal(n3.share, 100);
+});
