@@ -214,7 +214,13 @@ exports.handler = requireAuth(['admin'], async (event) => {
           const c = computeLotCost({ sources: srcs, kgDriedOutput: 0, params });
           inProcess.push({
             code, status: l.status,
-            kg: Number(c.kg_input_net_total || 0),
+            // Los KG son los que el bache dice que entraron: eso es
+            // lo que hay fisicamente en la planta. La materia
+            // declarada puede ser menor (quedo corta al registrarla)
+            // y eso se dice aparte, pero no cambia cuanto cafe hay.
+            kg: Number(l.kg_input_initial || 0),
+            // Lo que el costo SI alcanza a cubrir.
+            kg_valorado: Number(c.kg_input_net_total || 0),
             // El precio de compra se congeló al consumir la materia.
             frozen_cop: Number(c.purchase_cost_cop || 0),
             // T1 y T2 se resuelven al salir en seco: esto es estimación.

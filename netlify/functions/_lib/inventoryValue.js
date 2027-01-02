@@ -104,24 +104,29 @@ function computeInventoryValue({
   // habia cincuenta toneladas.
   const enProceso = emptyBucket();
   const uncostable = [];
+  let kgSinValorar = 0;
   for (const l of inProcess) {
     const kg = round2(Number(l.kg) || 0);
-    if (l.uncostable) {
-      uncostable.push(l);
-      addTo(enProceso, {
-        kind: 'lot', code: l.code, status: l.status, kg,
-        frozen_cop: 0, estimated_cop: 0, total_cop: 0, sin_valorar: true,
-      });
-      continue;
-    }
+    // Los kg que el costo SI cubre. Un bache puede tener materia
+    // declarada por MENOS de lo que entro: el costo solo alcanza
+    // para esa parte, y el resto queda sin valorar aunque el bache
+    // si se pueda costear.
+    const valorado = l.uncostable ? 0 : round2(Number(l.kg_valorado ?? l.kg) || 0);
+    kgSinValorar += Math.max(0, kg - valorado);
+
+    if (l.uncostable) uncostable.push(l);
     addTo(enProceso, {
       kind: 'lot', code: l.code, status: l.status, kg,
-      frozen_cop: round2(Number(l.frozen_cop) || 0),
-      estimated_cop: round2(Number(l.estimated_cop) || 0),
-      total_cop: round2((Number(l.frozen_cop) || 0) + (Number(l.estimated_cop) || 0)),
+      kg_valorado: valorado,
+      frozen_cop: l.uncostable ? 0 : round2(Number(l.frozen_cop) || 0),
+      estimated_cop: l.uncostable ? 0 : round2(Number(l.estimated_cop) || 0),
+      total_cop: l.uncostable
+        ? 0
+        : round2((Number(l.frozen_cop) || 0) + (Number(l.estimated_cop) || 0)),
+      sin_valorar: l.uncostable || valorado < kg - 0.01,
     });
   }
-  enProceso.kg_sin_valorar = round2(uncostable.reduce((t, l) => t + (Number(l.kg) || 0), 0));
+  enProceso.kg_sin_valorar = round2(kgSinValorar);
 
   // ── Terminado y despachado ─────────────────────────────────────────
   // Con el costo cerrado: todo congelado, nada estimado.

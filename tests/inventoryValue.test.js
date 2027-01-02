@@ -137,3 +137,36 @@ test('inventario: vacío da ceros, no undefined', () => {
     assert.deepEqual(v[k].items, [], k);
   }
 });
+
+test('un bache con materia CORTA cuenta sus kg, y dice cuánto cubre el costo', () => {
+  // El formulario tuvo un bug que copiaba solo el primer digito de
+  // los kg consumidos: un bache de 1.800 kg quedaba con 1 kg de
+  // materia. El inventario mostraba ese 1 kg como si fuera todo el
+  // cafe que hay en planta.
+  const v = computeInventoryValue({
+    inProcess: [
+      { code: '26-700', kg: 1800, kg_valorado: 1, frozen_cop: 3800, estimated_cop: 630 },
+    ],
+  });
+  assert.equal(v.en_proceso.kg, 1800, 'los kg son los del bache');
+  assert.equal(v.en_proceso.kg_sin_valorar, 1799, 'y se dice cuánto no cubre el costo');
+  assert.equal(v.en_proceso.total_cop, 4430, 'el costo es el de la materia que hay');
+});
+
+test('con la materia completa, no hay nada sin valorar', () => {
+  const v = computeInventoryValue({
+    inProcess: [
+      { code: '26-700', kg: 1000, kg_valorado: 1000, frozen_cop: 3800, estimated_cop: 630 },
+    ],
+  });
+  assert.equal(v.en_proceso.kg_sin_valorar, 0);
+});
+
+test('sin kg_valorado se asume completo: no inventa un hueco', () => {
+  // Las llamadas viejas no mandan el campo; asumir cero haria que
+  // todo apareciera sin valorar de golpe.
+  const v = computeInventoryValue({
+    inProcess: [{ code: '26-700', kg: 500, frozen_cop: 1000, estimated_cop: 0 }],
+  });
+  assert.equal(v.en_proceso.kg_sin_valorar, 0);
+});
