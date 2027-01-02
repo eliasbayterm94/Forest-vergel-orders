@@ -194,6 +194,28 @@ const CANNED = {
         score: null, banda: null, status: 'Delivered' },
     ],
   },
+  '/api/inventory-counts-list': {
+    count: { id: 'c1', count_date: '2026-12-28', status: 'open',
+      opened_by: 'admin', closed_by: null, approved_by: null },
+    counts: [{ id: 'c1', count_date: '2026-12-28', status: 'open' }],
+    resumen: { total: 3, contadas: 1, sin_contar: 2, cuadran: 1,
+      con_diferencia: 0, kg_diferencia: 0, kg_contados: 130 },
+    lines: [
+      { id: 'ln1', lot_id: 'l1', code: '26-100', process_type: 'Natural',
+        warehouse_location: 'Punto Final', kg_system: 130, kg_counted: 130,
+        diferencia: 0, moved_during_count: false, decision: null },
+      { id: 'ln2', lot_id: 'l2', code: '26-200', process_type: 'Honey',
+        warehouse_location: 'Punto Final', kg_system: 480, kg_counted: null,
+        diferencia: null, moved_during_count: false, decision: null },
+      { id: 'ln3', lot_id: 'l3', code: '26-300', process_type: 'Lavado',
+        warehouse_location: null, kg_system: 90, kg_counted: null,
+        diferencia: null, moved_during_count: false, decision: null },
+    ],
+  },
+  '/api/inventory-count-lines-save': { guardadas: 1 },
+  '/api/inventory-count-close': { count: { id: 'c1' }, congeladas: 3, movidos_durante_el_conteo: 0 },
+  '/api/inventory-count-decide': { guardadas: 1 },
+  '/api/inventory-count-approve': { count: { id: 'c1' }, ajustados: 1, sin_cambio: 0, a_recontar: 0 },
   '/api/costing-center': {
     total_sin_costear: 292, hay_tarifas: true, tarifa_mas_antigua: '2026-01-01',
     causas: [
@@ -1958,4 +1980,156 @@ test('costeo · una causa apagada no se puede tabular', async () => {
   const sinTarifa = [...node.querySelectorAll('.ctrm-causa')]
     .find((f) => /Sin tarifa/.test(f.textContent));
   assert.equal(sinTarifa.querySelector('.c-sel').getAttribute('tabindex'), '-1');
+});
+
+// ── El conteo de bodega ─────────────────────────────────────────
+//
+// Se usa con el teléfono en una mano y la balanza en la otra. Lo que
+// cuidan estas pruebas es que no se pierda trabajo y que "sin pesar"
+// nunca se lea como cero.
+
+test('conteo · lista los baches por pesar, con su casilla', async () => {
+  const mod = await import(viewUrl('conteo.js'));
+  const node = await mod.conteoView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /26-100/);
+  assert.match(txt, /26-200/);
+  assert.equal(node.querySelectorAll('input[data-line]').length, 3);
+});
+
+test('conteo · "sin pesar" se muestra como tal, no como cero', async () => {
+  // 2 baches sin pesar no son 2 baches vacíos.
+  const mod = await import(viewUrl('conteo.js'));
+  const node = await mod.conteoView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(node.textContent || '', /Sin pesar/);
+  const vacias = [...node.querySelectorAll('input[data-line]')].filter((i) => i.value === '');
+  assert.equal(vacias.length, 2, 'quedan vacías, no en 0');
+});
+
+test('conteo · Enter baja al siguiente bache', async () => {
+  // Se pesa uno tras otro; mover el dedo a la casilla de abajo en
+  // cada bache es la diferencia entre una hora y tres.
+  const mod = await import(viewUrl('conteo.js'));
+  const node = await mod.conteoView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  document.body.appendChild(node);
+  const inputs = [...node.querySelectorAll('input[data-line]')];
+  inputs[0].focus();
+  inputs[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(document.activeElement, inputs[1]);
+  node.remove();
+});
+
+test('conteo · cambiar de filtro con algo escrito pregunta antes', async () => {
+  // Una mañana de pesajes no se descarta en silencio.
+  const mod = await import(viewUrl('conteo.js'));
+  const node = await mod.conteoView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const inp = node.querySelector('input[data-line]');
+  inp.value = '77';
+  inp.dispatchEvent(new window.Event('input', { bubbles: true }));
+
+  const orig = window.confirm;
+  let preguntó = false;
+  window.confirm = () => { preguntó = true; return false; };
+  try {
+    [...node.querySelectorAll('.ctrm-chip')].find((b) => /Solo sin pesar/.test(b.textContent)).click();
+    assert.equal(preguntó, true);
+  } finally { window.confirm = orig; }
+});
+
+test('conteo · finca NO ve el botón de abrir conteo', async () => {
+  // Abrir es de admin: quien cuenta no decide cuándo se cuenta.
+  const mod = await import(viewUrl('conteo.js'));
+  const node = await mod.conteoView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.doesNotMatch(node.textContent || '', /Abrir conteo/);
+});
+
+test('conteo · admin sí lo ve', async () => {
+  const mod = await import(viewUrl('conteo.js'));
+  const node = await mod.conteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(node.textContent || '', /Abrir conteo/);
+});
+
+test('conteo · cerrado, admin ve las diferencias y puede decidir', async () => {
+  const prev = CANNED['/api/inventory-counts-list'];
+  CANNED['/api/inventory-counts-list'] = {
+    ...prev,
+    count: { ...prev.count, status: 'closed', closed_by: 'jhon' },
+    resumen: { total: 2, contadas: 2, sin_contar: 0, cuadran: 1, con_diferencia: 1,
+      kg_diferencia: -60, kg_contados: 200 },
+    lines: [
+      { id: 'ln1', code: '26-100', kg_system: 130, kg_counted: 70, diferencia: -60,
+        moved_during_count: false, decision: null },
+      { id: 'ln2', code: '26-200', kg_system: 130, kg_counted: 130, diferencia: 0,
+        moved_during_count: false, decision: null },
+    ],
+  };
+  try {
+    const mod = await import(viewUrl('conteo.js'));
+    const node = await mod.conteoView({ session: SESSIONS.admin });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /Diferencias · 1/, 'solo la que difiere');
+    assert.match(txt, /-60,00 kg/);
+    assert.match(txt, /Ajustar/);
+    assert.match(txt, /Aprobar conteo/);
+    assert.equal(node.querySelectorAll('input[data-line]').length, 0, 'ya no se pesa');
+  } finally { CANNED['/api/inventory-counts-list'] = prev; }
+});
+
+test('conteo · un bache movido durante el conteo lo dice', async () => {
+  // Esa diferencia tiene explicación y no es pérdida.
+  const prev = CANNED['/api/inventory-counts-list'];
+  CANNED['/api/inventory-counts-list'] = {
+    ...prev,
+    count: { ...prev.count, status: 'closed' },
+    lines: [{ id: 'ln1', code: '26-100', kg_system: 130, kg_counted: 70, diferencia: -60,
+      moved_during_count: true, decision: null }],
+  };
+  try {
+    const mod = await import(viewUrl('conteo.js'));
+    const node = await mod.conteoView({ session: SESSIONS.admin });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.match(node.textContent || '', /se movió durante el conteo/);
+  } finally { CANNED['/api/inventory-counts-list'] = prev; }
+});
+
+test('conteo · finca no puede decidir sobre un conteo cerrado', async () => {
+  const prev = CANNED['/api/inventory-counts-list'];
+  CANNED['/api/inventory-counts-list'] = {
+    ...prev,
+    count: { ...prev.count, status: 'closed' },
+    lines: [{ id: 'ln1', code: '26-100', kg_system: 130, kg_counted: 70, diferencia: -60,
+      moved_during_count: false, decision: null }],
+  };
+  try {
+    const mod = await import(viewUrl('conteo.js'));
+    const node = await mod.conteoView({ session: SESSIONS.finca });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.doesNotMatch(node.textContent || '', /Aprobar conteo/);
+    const chips = [...node.querySelectorAll('.ctrm-chip')].filter((b) => /Ajustar|Dejar/.test(b.textContent));
+    assert.ok(chips.every((b) => b.disabled), 'las decisiones están bloqueadas');
+  } finally { CANNED['/api/inventory-counts-list'] = prev; }
+});
+
+test('conteo · aprobado, no se decide más', async () => {
+  const prev = CANNED['/api/inventory-counts-list'];
+  CANNED['/api/inventory-counts-list'] = {
+    ...prev,
+    count: { ...prev.count, status: 'approved', approved_by: 'elias' },
+    lines: [{ id: 'ln1', code: '26-100', kg_system: 130, kg_counted: 70, diferencia: -60,
+      moved_during_count: false, decision: 'adjust', decision_reason: 'Conteo físico' }],
+  };
+  try {
+    const mod = await import(viewUrl('conteo.js'));
+    const node = await mod.conteoView({ session: SESSIONS.admin });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.doesNotMatch(node.textContent || '', /Aprobar conteo/);
+    assert.match(node.textContent || '', /aprobó elias/);
+  } finally { CANNED['/api/inventory-counts-list'] = prev; }
 });

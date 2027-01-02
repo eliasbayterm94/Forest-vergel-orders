@@ -55,6 +55,7 @@ const FINCA_NAV = [
   { path: '/finca/por-procesar', label: 'Por procesar',   icon: 'inbox' },
   { path: '/finca/lots',      label: 'Producción',        icon: 'box' },
   { path: '/finca/tablero',   label: 'Tablero Control',   icon: 'dashboard' },
+  { path: '/conteo',          label: 'Conteo',        icon: 'box' },
   { path: '/finca/punto-final', label: 'Punto Final',     icon: 'box' },
   { path: '/finca/despachos', label: 'Despachos',         icon: 'truck' },
   { path: '/finca/analytics', label: 'Analytics',         icon: 'chart' },
@@ -70,6 +71,7 @@ const ADMIN_NAV = [
   { path: '/kpi-planta',      label: 'KPI Planta',    icon: 'chart' },
   { path: '/admin/metas',     label: 'Metas',         icon: 'calendar' },
   { path: '/admin/costeo',    label: 'Centro de costeo', icon: 'box' },
+  { path: '/conteo',          label: 'Conteo',        icon: 'box' },
   { path: '/admin/config',    label: 'Configuración', icon: 'book' },
 ];
 

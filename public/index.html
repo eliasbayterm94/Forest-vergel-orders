@@ -822,6 +822,31 @@
 
 
 
+
+      /* ── Conteo de bodega ──────────────────────────────────────
+         Se usa con el teléfono en una mano y la balanza en la otra:
+         una columna, el peso grande y nada más en el camino. */
+      .ctrm-conteo-fila{ display:grid; grid-template-columns:1fr 150px; gap:10px;
+                         align-items:center; padding:9px 16px; border-top:1px solid var(--ink-50); }
+      .ctrm-conteo-fila input{ width:100%; }
+      .ctrm-conteo-peso{ display:flex; align-items:center; gap:8px; }
+      .ctrm-conteo-dif{ display:grid; grid-template-columns:1fr 88px 88px 84px 210px; gap:9px;
+                        align-items:center; padding:9px 16px; border-top:1px solid var(--ink-50); }
+      @media (max-width:760px){
+        /* Flujo de bloque, no grilla: ya me costó dos intentos en el
+           centro de costeo descubrir que Safari no la respeta dentro
+           de según qué elementos.
+           Y el campo de ancho completo no es solo por eso: se digita
+           con el pulgar, de pie, al lado de una balanza. */
+        .ctrm-conteo-fila{ display:block; padding:11px 16px; }
+        .ctrm-conteo-fila > div:last-child{ margin-top:7px; display:block; }
+        .ctrm-conteo-fila input{ width:100%; font-size:16px; }
+        .ctrm-conteo-dif{ display:block; }
+        .ctrm-conteo-dif > *{ display:block; text-align:left !important; }
+        .ctrm-conteo-dif > span{ font-size:11px; margin-top:2px; }
+        .ctrm-conteo-dif > div:last-child{ margin-top:7px; }
+      }
+
       /* ── Centro de costeo ──────────────────────────────────────
          Las causas, clicables. Agrupar por POR QUE y no por bache es
          lo que convierte una lista de 292 filas en cinco decisiones. */
