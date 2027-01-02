@@ -9,6 +9,9 @@ const {
 const { computeYard } = require('./_lib/yard');
 const { computeLotCost } = require('./_lib/lotCosting');
 const { computeInventoryValue } = require('./_lib/inventoryValue');
+const {
+  driedLedger, sumBlendedKg, sumShippedFromPartials, sumHeldFromPartials, round2,
+} = require('./_lib/lotInventory');
 const { ok, serverErr, methodNotAllowed } = require('./_lib/respond');
 
 /**
@@ -75,12 +78,14 @@ exports.handler = requireAuth(['admin'], async (event) => {
     // inventario pero el café sigue en la finca, así que no cuenta.
     const shipped = new Set();
     const shipCodeOf = new Map();
+    const shipStatus = new Map();
     const { data: sl } = await sb.from('shipment_lots').select('shipment_id, production_lot_id');
     const shipIds = [...new Set((sl || []).map((x) => x.shipment_id))];
     if (shipIds.length > 0) {
       const { data: ships } = await sb
         .from('shipments').select('id, shipment_code, status').in('id', shipIds);
       const byId = new Map((ships || []).map((x) => [x.id, x]));
+      for (const sh of ships || []) shipStatus.set(sh.id, sh.status || 'confirmed');
       for (const row of sl || []) {
         const sh = byId.get(row.shipment_id);
         if (sh && (sh.status || 'confirmed') === 'confirmed') {
@@ -88,6 +93,68 @@ exports.handler = requireAuth(['admin'], async (event) => {
           shipCodeOf.set(row.production_lot_id, sh.shipment_code);
         }
       }
+    }
+
+    // ── Qué SALIÓ de cada bache ──────────────────────────────────────
+    // Un bache que produjo 3.148 kg, mando 2.000 a una mezcla y
+    // despacho 1.000 en un parcial, tiene 148 kg en bodega — no 3.148.
+    // Contar lo PRODUCIDO inflaba el inventario y su valor.
+    const blended = new Map();
+    {
+      const { data, error } = await sb
+        .from('lot_blend_components')
+        .select('source_lot_id, kg_dried_used');
+      if (error && !isMissingTable(error)) throw new Error(error.message);
+      for (const r of data || []) {
+        blended.set(r.source_lot_id,
+          (blended.get(r.source_lot_id) || 0) + Number(r.kg_dried_used || 0));
+      }
+    }
+
+    // Despachos de bache ENTERO, por kg, y lo apartado en borradores.
+    const shipWholeKg = new Map();
+    const heldWholeKg = new Map();
+    {
+      const { data, error } = await sb
+        .from('shipment_lots')
+        .select('shipment_id, production_lot_id, kg_dried')
+        .is('lot_partial_id', null);
+      if (error && !isMissingTable(error)) throw new Error(error.message);
+      for (const r of data || []) {
+        const sh = (r.shipment_id && shipStatus.get(r.shipment_id)) || 'confirmed';
+        const bucket = sh === 'draft' ? heldWholeKg : shipWholeKg;
+        bucket.set(r.production_lot_id,
+          (bucket.get(r.production_lot_id) || 0) + Number(r.kg_dried || 0));
+      }
+    }
+
+    // Los parciales: cada uno sabe lo suyo.
+    const partials = new Map();
+    {
+      const { data, error } = await sb
+        .from('lot_partials')
+        .select('production_lot_id, kg_dried, shipment_lots ( shipment_id, kg_dried )');
+      if (error && !isMissingTable(error)) throw new Error(error.message);
+      for (const r of data || []) {
+        const prev = partials.get(r.production_lot_id) || [];
+        prev.push(r);
+        partials.set(r.production_lot_id, prev);
+      }
+    }
+
+    /** Los kg que de verdad siguen en bodega. */
+    function enBodega(l) {
+      const ps = partials.get(l.id) || [];
+      const dl = driedLedger({
+        kgDriedOutput: Number(l.kg_dried_output || 0),
+        blendedKg: blended.get(l.id) || sumBlendedKg(ps),
+        shippedPartialsKg: sumShippedFromPartials(ps),
+        shippedWholeKg: shipWholeKg.get(l.id) || 0,
+        heldKg: sumHeldFromPartials(ps) + (heldWholeKg.get(l.id) || 0),
+      });
+      // Lo APARTADO en un borrador sigue fisicamente en bodega: es
+      // inventario, aunque no se pueda volver a prometer.
+      return round2(Math.max(0, dl.total - dl.out));
     }
 
     // ── La materia de cada bache, para valorar lo que está en proceso ─
@@ -111,10 +178,19 @@ exports.handler = requireAuth(['admin'], async (event) => {
       const code = codeOf(l);
 
       if (snap) {
+        const producido = Number(snap.kg_dried_output || l.kg_dried_output || 0);
+        const queda = enBodega(l);
+        const costo = Number(snap.total_cost_cop || 0);
+        // El costo se prorratea con los kg: si salio el 60% del cafe,
+        // salio el 60% del costo. Dejarlo entero contaria como
+        // inventario plata que ya se fue con el despacho.
+        const parte = producido > 0 ? queda / producido : 0;
         closed.push({
           code,
-          kg: Number(snap.kg_dried_output || l.kg_dried_output || 0),
-          total_cop: Number(snap.total_cost_cop || 0),
+          kg: queda,
+          kg_producido: producido,
+          total_cop: round2(costo * parte),
+          costo_total_bache: costo,
           shipped: shipped.has(l.id) || l.status === 'Delivered',
           shipment_code: shipCodeOf.get(l.id) || null,
         });
@@ -149,7 +225,7 @@ exports.handler = requireAuth(['admin'], async (event) => {
       // Terminado o despachado pero sin costo cerrado: suele faltar la
       // tarifa o la materia. No suma, pero se nombra.
       if (l.status === 'Ready' || l.status === 'Delivered') {
-        unclosed.push({ code, kg: Number(l.kg_dried_output || 0) });
+        unclosed.push({ code, kg: enBodega(l) });
       }
     }
 

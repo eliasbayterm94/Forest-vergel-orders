@@ -174,3 +174,89 @@ test('inventario: sin las tablas de costeo devuelve ceros', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.body.totals.inventory_cop, 0);
 });
+
+// ── Lo que queda, no lo que se produjo ──────────────────────────
+//
+// Un fixture MINIMO: solo baches, para que nada mas sume al
+// terminado y las cifras se lean directo.
+function soloBaches(extra) {
+  setFake(createFakeSupabase({
+    suppliers: [], costing_parameters: [], cherry_receptions: [], lot_byproducts: [],
+    lot_input_sources: [], lot_cost_snapshots: [], shipment_lots: [], shipments: [],
+    lot_partials: [], lot_blend_components: [], ...extra,
+  }));
+  return inv(getAs('admin')).then(parseRes);
+}
+
+//
+// Un bache que produjo 3.148 kg, mando 2.000 a una mezcla y
+// despacho 1.000 en un parcial, tiene 148 kg en bodega. Contar lo
+// PRODUCIDO inflaba el inventario y su valor — y el conteo fisico
+// de fin de año lo destapó: 60.898 kg reportados contra 23.497
+// reales.
+
+test('descuenta lo que se fue a una MEZCLA', async () => {
+  const r = await soloBaches({
+    production_lots: [{ id: 'l1', bache_code: '26-700', lot_kind: 'main', is_blend: false,
+      status: 'Ready', kg_dried_output: 1000 }],
+    lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
+      total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
+    lot_blend_components: [{ id: 'b1', source_lot_id: 'l1', kg_dried_used: 600 }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.terminado.kg, 400, 'quedan 400, no 1.000');
+  // El costo se prorratea: se fue el 60% del cafe, se fue el 60% del costo.
+  assert.equal(r.body.terminado.total_cop, 4000000);
+});
+
+test('descuenta lo despachado en PARCIALES', async () => {
+  const r = await soloBaches({
+    production_lots: [{ id: 'l1', bache_code: '26-700', lot_kind: 'main', is_blend: false,
+      status: 'Ready', kg_dried_output: 1000 }],
+    lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
+      total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
+    lot_partials: [{ id: 'p1', production_lot_id: 'l1', kg_dried: 300,
+      shipment_lots: [{ shipment_id: 'sh1', kg_dried: 300 }] }],
+    shipments: [{ id: 'sh1', shipment_code: 'DSP-1', status: 'confirmed' }],
+  });
+  assert.equal(r.body.terminado.kg, 700);
+  assert.equal(r.body.terminado.total_cop, 7000000);
+});
+
+test('lo APARTADO en un borrador sigue siendo inventario', async () => {
+  // Fisicamente esta en bodega: no se puede volver a prometer, pero
+  // es plata que sigue ahi.
+  const r = await soloBaches({
+    production_lots: [{ id: 'l1', bache_code: '26-700', lot_kind: 'main', is_blend: false,
+      status: 'Ready', kg_dried_output: 1000 }],
+    lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
+      total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
+    shipment_lots: [{ shipment_id: 'sh1', production_lot_id: 'l1',
+      kg_dried: 400, lot_partial_id: null }],
+    shipments: [{ id: 'sh1', shipment_code: 'DSP-1', status: 'draft' }],
+  });
+  assert.equal(r.body.terminado.kg, 1000, 'el borrador no saca nada');
+});
+
+test('un bache VACIADO por completo no suma nada', async () => {
+  const r = await soloBaches({
+    production_lots: [{ id: 'l1', bache_code: '26-700', lot_kind: 'main', is_blend: false,
+      status: 'Ready', kg_dried_output: 1000 }],
+    lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
+      total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
+    lot_blend_components: [{ id: 'b1', source_lot_id: 'l1', kg_dried_used: 1000 }],
+  });
+  assert.equal(r.body.terminado.kg, 0);
+  assert.equal(r.body.terminado.total_cop, 0, 'su costo se fue con el café');
+});
+
+test('sin salidas, el bache entero sigue siendo inventario', async () => {
+  const r = await soloBaches({
+    production_lots: [{ id: 'l1', bache_code: '26-700', lot_kind: 'main', is_blend: false,
+      status: 'Ready', kg_dried_output: 1000 }],
+    lot_cost_snapshots: [{ id: 's1', production_lot_id: 'l1',
+      total_cost_cop: 10000000, kg_dried_output: 1000, voided_at: null }],
+  });
+  assert.equal(r.body.terminado.kg, 1000);
+  assert.equal(r.body.terminado.total_cop, 10000000);
+});
