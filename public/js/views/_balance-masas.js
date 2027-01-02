@@ -47,9 +47,9 @@ function semaforo(d) {
       sub: `de ${NUM0.format(d.secado.baches)} baches fuera de su cohorte`,
     }),
     tarjeta('Bodega', estadoBodega(d.bodega), d.bodega.diferencia == null
-      ? { grande: fmtKg2(d.bodega.debe_quedar), sub: 'debe quedar · sin conteo aprobado' }
+      ? { grande: fmtKg2(confiable(d.bodega)), sub: 'debe quedar · sin conteo aprobado' }
       : { grande: firmado(d.bodega.diferencia),
-          sub: `${fmtKg2(d.bodega.contado)} contados de ${fmtKg2(d.bodega.debe_quedar)}` }),
+          sub: `${fmtKg2(d.bodega.contado)} contados de ${fmtKg2(confiable(d.bodega))}` }),
   ]);
 }
 
@@ -114,16 +114,59 @@ function detalle(d) {
       ['−', 'Consumido en mezclas', fmtKg2(d.bodega.mezclado)],
       ['−', 'Despachado', fmtKg2(d.bodega.despachado)],
       ['−', 'Apartado en borradores', fmtKg2(d.bodega.apartado)],
-      ['=', 'Debe quedar en bodega', fmtKg2(d.bodega.debe_quedar), true],
+      ...(d.bodega.sin_respaldo_kg > 0
+        // No es café: es despacho sin registrar. Dejarlo dentro del
+        // total hace ver un faltante que no existe.
+        ? [['=', 'Saldo según el sistema', fmtKg2(d.bodega.debe_quedar)],
+           ['−', 'Sin respaldo de despacho', fmtKg2(d.bodega.sin_respaldo_kg)]]
+        : []),
+      ['=', 'Debe quedar en bodega', fmtKg2(confiable(d.bodega)), true],
       ...(d.bodega.contado != null
         ? [['✓', `Contado el ${fmtDate(d.bodega.conteo.fecha)}`, fmtKg2(d.bodega.contado)],
            ['', 'Diferencia', firmado(d.bodega.diferencia), true]]
         : []),
     ], notaBodega(d.bodega)),
+
+    ...(d.bodega.sin_respaldo_kg > 0 ? [tablaSinRespaldo(d.bodega)] : []),
   ];
 }
 
+/** Lo que de verdad debería estar, sin el café sin respaldo. */
+function confiable(b) {
+  return b.debe_quedar_confiable != null ? b.debe_quedar_confiable : b.debe_quedar;
+}
+
+function tablaSinRespaldo(b) {
+  const filas = b.sin_respaldo || [];
+  return el('div', { class: 'ctrm-card' }, [
+    el('div', { class: 'px-3 py-2 border-b border-sand' }, [
+      el('p', { class: 'eyebrow', text: `Sin respaldo de despacho · ${filas.length}` }),
+      el('p', { class: 'text-[10.5px] text-ink-500 mt-[2px]',
+        text: 'El sistema dice tener este café, pero su despacho no cuadra. '
+            + 'Casi siempre es registro faltante, no café perdido: búscalo en los '
+            + 'papeles del despacho antes de buscarlo en la bodega.' }),
+    ]),
+    el('div', { class: 'ctrm-tabla-scroll' }, [
+      el('table', { class: 'responsive-stack w-full border-collapse text-[11.5px]' }, [
+        el('thead', {}, [el('tr', {}, ['Bache', 'Qué pasa', 'kg'].map((h, i) => el('th', {
+          class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${i === 2 ? ' text-right' : ''}`,
+          text: h,
+        })))]),
+        el('tbody', {}, filas.map((f) => el('tr', {}, [
+          td(f.code, 'mono text-[10.5px] text-navy', 'Bache'),
+          td(f.motivo || '—', 'text-ink-500', 'Qué pasa'),
+          td(fmtKg2(f.kg), 'text-right mono text-crit', 'kg'),
+        ]))),
+      ]),
+    ]),
+  ]);
+}
+
 function notaBodega(b) {
+  if (b.sin_respaldo_kg > 0 && b.estado === 'sin_conteo') {
+    return `${fmtKg2(b.sin_respaldo_kg)} salieron del cálculo porque su despacho no cuadra. `
+      + 'Ningún conteo aprobado todavía.';
+  }
   if (b.estado === 'sin_conteo') {
     return 'Ningún conteo aprobado todavía. Un conteo cerrado sin aprobar no cuenta: '
          + 'nadie ha revisado sus diferencias.';

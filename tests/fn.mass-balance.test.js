@@ -179,3 +179,78 @@ test('un conteo PARCIAL se marca como parcial: lo no pesado no es faltante', asy
   assert.equal(r.body.bodega.conteo.sin_contar, 1);
   assert.equal(r.body.bodega.contado, 100, 'la línea vacía no suma cero');
 });
+
+// ── Café sin respaldo de despacho ───────────────────────────────
+//
+// El caso real: el balance decía 37.014 kg en bodega y el conteo
+// encontró 23.497. No faltaban trece toneladas de café — faltaba el
+// registro del despacho de cuatro baches de un mismo día de mayo.
+
+test('un despacho registrado SIN kg no infla la bodega', async () => {
+  // El ledger no tiene qué restar, así que esos kg se quedan para
+  // siempre. Contarlos como inventario hace ver un faltante que no
+  // existe cuando alguien cuenta de verdad.
+  const seed = db({
+    production_lots: [LOT('a', '26-127', 400, 3400)],
+    shipments: [{ id: 's1', status: 'confirmed' }],
+    shipment_lots: [{ id: 'sl', production_lot_id: 'a', lot_partial_id: null,
+      kg_dried_shipped: null, kg_dried_merma: null, shipments: { status: 'confirmed' } }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.debe_quedar, 3400, 'el crudo sigue ahí');
+  assert.equal(r.body.bodega.sin_respaldo_kg, 3400);
+  assert.equal(r.body.bodega.debe_quedar_confiable, 0, 'y no cuenta como bodega');
+  assert.equal(r.body.bodega.sin_respaldo[0].code, '26-127');
+  assert.match(r.body.bodega.sin_respaldo[0].motivo, /sin kg/);
+});
+
+test('un bache marcado entregado SIN línea de despacho tampoco', async () => {
+  const seed = db({
+    production_lots: [{ ...LOT('a', '26-146', 400, 1200), status: 'Delivered' }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.sin_respaldo_kg, 1200);
+  assert.match(r.body.bodega.sin_respaldo[0].motivo, /sin línea de despacho/);
+});
+
+test('la diferencia se mide contra lo CONFIABLE, no contra el total inflado', async () => {
+  // Comparar el conteo contra los 37.014 daba -13.517 y se leía como
+  // pérdida. Contra los 23.497 reales, cuadra.
+  const seed = db({
+    production_lots: [
+      LOT('ok', '26-700', 400, 100),
+      LOT('malo', '26-127', 400, 3400),
+    ],
+    shipments: [{ id: 's1', status: 'confirmed' }],
+    shipment_lots: [{ id: 'sl', production_lot_id: 'malo', lot_partial_id: null,
+      kg_dried_shipped: null, kg_dried_merma: null, shipments: { status: 'confirmed' } }],
+    inventory_counts: [{ id: 'c1', scope: 'warehouse', status: 'approved', count_date: '2026-12-28' }],
+    inventory_count_lines: [{ id: 'l1', count_id: 'c1', production_lot_id: 'ok', kg_counted: 100 }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.debe_quedar, 3500, 'el crudo');
+  assert.equal(r.body.bodega.debe_quedar_confiable, 100, 'lo que de verdad debería estar');
+  assert.equal(r.body.bodega.contado, 100);
+  assert.equal(r.body.bodega.diferencia, 0, 'cuadra, y sin el arreglo daría -3.400');
+});
+
+test('un bache normal NO se marca como sin respaldo', async () => {
+  const seed = db({ production_lots: [LOT('a', '26-700', 400, 100)] });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.sin_respaldo_kg, 0);
+  assert.equal(r.body.bodega.sin_respaldo.length, 0);
+  assert.equal(r.body.bodega.debe_quedar_confiable, 100);
+});
+
+test('un despacho a medias SÍ cuenta: su saldo está de verdad', async () => {
+  // Es el caso C: el café está, solo que el conteo no lo incluía.
+  const seed = db({
+    production_lots: [LOT('a', '26-704', 400, 100)],
+    shipments: [{ id: 's1', status: 'confirmed' }],
+    shipment_lots: [{ id: 'sl', production_lot_id: 'a', lot_partial_id: null,
+      kg_dried_shipped: 40, kg_dried_merma: 0, shipments: { status: 'confirmed' } }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.sin_respaldo_kg, 0, 'tiene kg, está respaldado');
+  assert.equal(r.body.bodega.debe_quedar_confiable, 60);
+});

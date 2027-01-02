@@ -206,7 +206,8 @@ const CANNED = {
           kg_diferencia: -69, desviacion_pct: -27.8, fuera_de_banda: false },
       ] },
     bodega: { producido: 333104, mezclado: 48220, despachado: 261151, apartado: 0,
-      debe_quedar: 23733, contado: 23469, diferencia: -264,
+      debe_quedar: 23733, debe_quedar_confiable: 23733, sin_respaldo_kg: 0, sin_respaldo: [],
+      contado: 23469, diferencia: -264,
       conteo: { fecha: '2026-12-28', aprobado_por: 'elias', sin_contar: 0 },
       estado: 'completo' },
   },
@@ -2256,4 +2257,41 @@ test('balance · sin conteo aprobado lo dice, y dice por qué', async () => {
     assert.match(node.textContent || '', /Ningún conteo aprobado/);
     assert.match(node.textContent || '', /nadie ha revisado sus diferencias/);
   } finally { CANNED['/api/mass-balance'] = prev; }
+});
+
+test('balance · el café sin respaldo sale del total y se nombra', async () => {
+  // El caso real: el balance decía 37.014 y el conteo 23.497. No
+  // faltaban trece toneladas de café, faltaba el registro del
+  // despacho de cuatro baches de un mismo día de mayo.
+  const prev = CANNED['/api/mass-balance'];
+  CANNED['/api/mass-balance'] = { ...prev, bodega: { ...prev.bodega,
+    debe_quedar: 37014, sin_respaldo_kg: 13517, debe_quedar_confiable: 23497,
+    contado: 23497, diferencia: 0, estado: 'completo',
+    sin_respaldo: [
+      { code: '26-127', kg: 3400, motivo: 'despacho registrado sin kg' },
+      { code: '26-201', kg: 3500, motivo: 'despacho registrado sin kg' },
+    ] } };
+  try {
+    const mod = await import(viewUrl('_balance-masas.js'));
+    const node = mod.balanceMasas();
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /Saldo según el sistema/);
+    assert.match(txt, /37\.014,00 kg/, 'el crudo se muestra');
+    assert.match(txt, /Sin respaldo de despacho/);
+    assert.match(txt, /13\.517,00 kg/);
+    assert.match(txt, /26-127/);
+    // Y la tarjeta compara contra lo confiable, no contra el inflado.
+    const bod = [...node.querySelectorAll('.ctrm-st')].find((s) => /BODEGA/i.test(s.textContent));
+    assert.match(bod.textContent, /23\.497,00 kg contados de 23\.497,00 kg/);
+    assert.match(bod.className, /ok/, 'cuadra');
+  } finally { CANNED['/api/mass-balance'] = prev; }
+});
+
+test('balance · sin café sin respaldo, esas líneas no aparecen', async () => {
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.doesNotMatch(node.textContent || '', /Sin respaldo de despacho/);
+  assert.doesNotMatch(node.textContent || '', /Saldo según el sistema/);
 });

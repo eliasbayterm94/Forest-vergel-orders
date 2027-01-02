@@ -138,6 +138,8 @@ exports.handler = requireAuth(['admin'], async (event) => {
     const conCafe = principales.filter((l) => l.status === 'Ready' || l.status === 'Delivered');
     const stock = await warehouseStock(sb, conCafe);
     let producido = 0, mezclado = 0, despachado = 0, apartado = 0, queda = 0;
+    let sinRespaldoKg = 0;
+    const sinRespaldo = [];
     for (const l of conCafe) {
       const s = stock.get(l.id) || {};
       producido += s.producido || 0;
@@ -145,7 +147,18 @@ exports.handler = requireAuth(['admin'], async (event) => {
       despachado += s.despachado || 0;
       apartado += s.apartado || 0;
       queda += s.queda || 0;
+      // Sin esto, café cuyo despacho nunca se registró bien infla el
+      // "debe quedar" mes tras mes y el faltante se lee como pérdida.
+      if (s.sin_respaldo) {
+        sinRespaldoKg += s.queda || 0;
+        sinRespaldo.push({
+          code: l.bache_code || l.blend_code || l.lot_code,
+          kg: round2(s.queda), motivo: s.motivo_sin_respaldo,
+          ready_date: l.ready_date,
+        });
+      }
     }
+    sinRespaldo.sort((a, b) => b.kg - a.kg);
 
     // El último conteo APROBADO: uno cerrado sin aprobar todavía no
     // es una verdad que nadie haya revisado.
@@ -176,8 +189,16 @@ exports.handler = requireAuth(['admin'], async (event) => {
       despachado: round2(despachado),
       apartado: round2(apartado),
       debe_quedar: round2(queda),
+      // Lo que el sistema dice tener pero cuyo despacho no cuadra: no
+      // es café, es registro faltante. Se nombra y se descuenta, en
+      // vez de dejar que infle el total.
+      sin_respaldo_kg: round2(sinRespaldoKg),
+      sin_respaldo: sinRespaldo.slice(0, 30),
+      debe_quedar_confiable: round2(queda - sinRespaldoKg),
       contado,
-      diferencia: contado != null ? round2(contado - queda) : null,
+      // La comparación va contra lo CONFIABLE: comparar contra el
+      // total inflado haría ver un faltante que no existe.
+      diferencia: contado != null ? round2(contado - (queda - sinRespaldoKg)) : null,
       conteo: conteo ? {
         fecha: conteo.count_date, aprobado_por: conteo.approved_by,
         aprobado_en: conteo.approved_at, sin_contar: sinContar,

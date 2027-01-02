@@ -40,6 +40,11 @@ async function warehouseStock(sb, lots) {
   // café sigue físicamente en bodega, así que lo cuenta el conteo.
   const shipWholeKg = new Map();
   const heldWholeKg = new Map();
+  // Despachos confirmados SIN kg. El ledger no tiene qué restar, así
+  // que el café se queda en bodega para siempre aunque ya se haya
+  // ido. En la operación real eran 13.517 kg en cuatro baches de un
+  // mismo día.
+  const sinKg = new Set();
   {
     const { data, error } = await sb
       .from('shipment_lots')
@@ -48,6 +53,10 @@ async function warehouseStock(sb, lots) {
     if (error && !isMissingTable(error)) throw new Error(error.message);
     for (const r of data || []) {
       const sh = r.shipments || {};
+      const confirmado = (sh.status || 'confirmed') !== 'draft';
+      if (confirmado && r.kg_dried_shipped == null && r.kg_dried_merma == null) {
+        sinKg.add(r.production_lot_id);
+      }
       const kg = Number(r.kg_dried_shipped || 0) + Number(r.kg_dried_merma || 0);
       const bucket = sh.status === 'draft' ? heldWholeKg : shipWholeKg;
       bucket.set(r.production_lot_id, (bucket.get(r.production_lot_id) || 0) + kg);
@@ -78,12 +87,20 @@ async function warehouseStock(sb, lots) {
       shippedWholeKg: shipWholeKg.get(l.id) || 0,
       heldKg: sumHeldFromPartials(ps) + (heldWholeKg.get(l.id) || 0),
     });
+    const queda = round2(Math.max(0, dl.total - dl.out));
+    // Café que el sistema dice tener pero cuyo despacho no cuadra.
+    // No es que esté: es que no hay con qué restarlo.
+    const despachoSinKg = sinKg.has(l.id);
+    const entregadoSinDespacho = l.status === 'Delivered' && dl.shipped <= 0.009;
     out.set(l.id, {
-      queda: round2(Math.max(0, dl.total - dl.out)),
+      queda,
       producido: round2(dl.total),
       mezclado: round2(dl.blended),
       despachado: round2(dl.shipped),
       apartado: round2(dl.held),
+      sin_respaldo: (despachoSinKg || entregadoSinDespacho) && queda > 0.009,
+      motivo_sin_respaldo: despachoSinKg ? 'despacho registrado sin kg'
+        : (entregadoSinDespacho ? 'marcado entregado sin línea de despacho' : null),
     });
   }
   return out;
