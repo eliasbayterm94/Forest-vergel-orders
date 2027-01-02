@@ -18,6 +18,7 @@ import {
   editBacheModal,
   callWithPlausibilityConfirm,
 } from './_bache-actions.js';
+import { materiaModal } from './_materia-modal.js';
 import { generateLotPassportPdf } from '../ui/pdf.js';
 
 export async function fincaBacheDetailView() {
@@ -161,6 +162,20 @@ export async function fincaBacheDetailView() {
                     if (r && r.ok) await reload();
                   },
                 }, ['Editar bache'])
+              : null,
+            // La materia solo se registraba al CREAR el bache. Si ese
+            // paso fallaba, el aviso decia "completalo desde el
+            // bache" y esa pantalla no existia: el cafe quedaba sin
+            // origen y sin forma de arreglarlo.
+            !isLocked
+              ? el('button', {
+                  class: 'ctrm-btn ctrm-btn-soft ctrm-btn-sm',
+                  type: 'button',
+                  onClick: async () => {
+                    const r = await materiaModal(lot);
+                    if (r && r.ok) await reload();
+                  },
+                }, ['Materia'])
               : null,
             transitions.primary && !isLocked
               ? el('button', {

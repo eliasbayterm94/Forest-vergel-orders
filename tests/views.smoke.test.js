@@ -194,6 +194,8 @@ const CANNED = {
         score: null, banda: null, status: 'Delivered' },
     ],
   },
+  '/api/lot-input-sources-create': { input_source: { id: 'is2' } },
+  '/api/lot-input-sources-delete': { ok: true },
   '/api/kpi-targets-list': {
     targets: [
       { year: 2027, month: 1, kg_cherry_equivalent: 110000, rotation_days: 40,
@@ -1630,4 +1632,76 @@ test('admin-inventario · los kg sin valorar se dicen, no se esconden', async ()
   const txt = node.textContent || '';
   assert.match(txt, /1\.000,00 kg sin valorar/);
   assert.match(txt, /falta la materia o la tarifa/);
+});
+
+// ── Registrar materia en un bache ya creado ─────────────────────
+//
+// La materia solo se escribía al CREAR el bache. Si ese paso fallaba,
+// el aviso decía "complétalo desde el bache" y esa pantalla no
+// existía: cuatro baches con 3.502 kg quedaron sin origen y sin
+// forma de arreglarlo.
+
+async function materiaBody(lot, fuentes) {
+  // El canned de lot-input-sources-list sirve a la vista de costeo,
+  // que pide ?divergent=true y espera otra forma. Acá se intercambia.
+  const prevS = CANNED['/api/lot-input-sources-list'];
+  const prevP = CANNED['/api/cost-pools-list'];
+  CANNED['/api/lot-input-sources-list'] = { input_sources: fuentes };
+  CANNED['/api/cost-pools-list'] = { pools: [{ pool_key: 'regional', kg_on_hand: 11451 }] };
+  try {
+    const mod = await import(viewUrl('_materia-modal.js'));
+    const cuerpo = mod.__cuerpoParaPruebas(lot, () => {});
+    await new Promise((r) => setTimeout(r, 0));
+    return cuerpo;
+  } finally {
+    CANNED['/api/lot-input-sources-list'] = prevS;
+    CANNED['/api/cost-pools-list'] = prevP;
+  }
+}
+const LOT_MAT = { id: 'l1', bache_code: '26-738', kg_input_initial: 1000, processing_stage: 'cereza' };
+const FUENTE = [{ id: 'is1', kg: 300, entry_stage: 'cereza', cost_basis: 'purchase_pool',
+                 pool_key: 'regional', drawn_at: '2026-12-20T10:00:00Z', notes: null }];
+
+test('materia · muestra lo registrado y cuánto falta contra el bache', async () => {
+  const txt = (await materiaBody(LOT_MAT, FUENTE)).textContent || '';
+  assert.match(txt, /Pool regional/, 'lo que ya tiene');
+  // 1.000 del bache − 300 registrados = 700. Sin esa resta hay que
+  // hacerla a mano entre dos cifras de cinco dígitos.
+  assert.match(txt, /300,00 kg registrados de 1\.000,00 kg/);
+  assert.match(txt, /faltan 700,00 kg/);
+});
+
+test('materia · prellena los kg que faltan: en el caso normal es un clic', async () => {
+  const cuerpo = await materiaBody(LOT_MAT, FUENTE);
+  assert.equal(cuerpo.querySelector('input[type="number"]').value, '700');
+});
+
+test('materia · un bache SIN materia lo dice, y dice qué le pasa si no', async () => {
+  const txt = (await materiaBody(
+    { ...LOT_MAT, kg_input_initial: 2538 }, [])).textContent || '';
+  assert.match(txt, /no tiene materia registrada/);
+  assert.match(txt, /costea en cero/i);
+  assert.match(txt, /faltan 2\.538,00 kg/);
+});
+
+test('materia · el selector dice cuánto queda en cada pool', async () => {
+  // Elegir un pool sin saber si alcanza es pedirle al usuario que
+  // adivine, y el sobregiro solo se descubre al guardar.
+  const cuerpo = await materiaBody(LOT_MAT, FUENTE);
+  const opciones = [...cuerpo.querySelectorAll('select')][0].textContent;
+  assert.match(opciones, /Propio de la finca/);
+  assert.match(opciones, /Pool regional · 11\.451,00 kg disponibles/);
+  assert.match(opciones, /Flotes/);
+});
+
+test('materia · la etapa arranca en la del bache, no en cereza siempre', async () => {
+  const cuerpo = await materiaBody({ ...LOT_MAT, processing_stage: 'seco' }, FUENTE);
+  assert.equal([...cuerpo.querySelectorAll('select')][1].value, 'seco');
+});
+
+test('materia · cuando cuadra, lo dice en verde y no pide más', async () => {
+  const cuerpo = await materiaBody(LOT_MAT,
+    [{ ...FUENTE[0], kg: 1000 }]);
+  assert.match(cuerpo.textContent || '', /cuadra/);
+  assert.equal(cuerpo.querySelector('input[type="number"]').value, '', 'no prellena nada');
 });
