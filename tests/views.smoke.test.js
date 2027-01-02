@@ -212,10 +212,13 @@ const CANNED = {
       { id: 'l1', bache_code: '26-704', reference_name: 'Caturra', process_type: 'Natural',
         processing_stage: 'cereza', kg_dried_output: 3148, final_humidity: 10.8,
         ready_date: '2026-11-18', status: 'Ready',
+        varieties: ['Caturra', 'Gesha'], origen: ['Manzanares'], despachado: true,
         finca: null, forest: { score: 87.75, cupped_on: '2026-11-20', notas: null } },
       { id: 'l2', bache_code: '26-706', reference_name: 'Bourbon', process_type: 'Honey',
         processing_stage: 'cereza', kg_dried_output: 1566, final_humidity: 10.2,
-        ready_date: '2026-11-18', status: 'Ready', finca: null, forest: null },
+        ready_date: '2026-11-18', status: 'Ready',
+        varieties: [], origen: ['Propio', 'Pool regional'], despachado: false,
+        finca: null, forest: null },
     ],
   },
   '/api/lot-quality-bulk-save': { guardados: 2, creados: 2, actualizados: 0, fallidos: [], detalle: [] },
@@ -1586,4 +1589,33 @@ test('kpi-planta · el panel enlaza a donde se arregla', async () => {
   const enlace = [...node.querySelectorAll('a')].find((a) => /cargar/.test(a.textContent));
   assert.ok(enlace, 'hay enlace para cargar puntajes');
   assert.equal(enlace.getAttribute('href'), '#/calidad');
+});
+
+test('calidad · variedad, origen y estado van junto al bache', async () => {
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  // Varias variedades se listan todas, no solo la primera.
+  assert.match(txt, /Caturra, Gesha/);
+  assert.match(txt, /Manzanares/);
+  // Un bache mixto lista sus orígenes.
+  assert.match(txt, /Propio, Pool regional/);
+  // Bodega o Despachado, no el estado crudo del bache.
+  assert.match(txt, /Despachado/);
+  assert.match(txt, /Bodega/);
+
+  // Y las columnas están en el orden pedido: después del bache.
+  const th = [...node.querySelectorAll('th')].map((e) => e.textContent);
+  assert.deepEqual(th.slice(0, 4), ['Bache', 'Variedad', 'Origen', 'Estado']);
+});
+
+test('calidad · un bache sin variedad muestra un guion, no vacío', async () => {
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const filas = [...node.querySelectorAll('tbody tr')];
+  const f706 = filas.find((t) => /26-706/.test(t.textContent));
+  assert.equal(f706.children[1].textContent, '—', 'la celda de variedad');
 });

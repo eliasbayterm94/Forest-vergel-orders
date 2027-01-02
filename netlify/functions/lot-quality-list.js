@@ -40,7 +40,10 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
       // PostgREST, no una columna vacia.
       .select('id, bache_code, reference_id, process_type, processing_stage, '
         + 'kg_dried_output, final_humidity, ready_date, status, '
-        + 'coffee_references!left ( id, name )')
+        + 'coffee_references!left ( id, name ), '
+        // Un bache puede tener VARIAS variedades: viven en su propia
+        // tabla puente, no como una columna del bache.
+        + 'production_lot_varieties ( coffee_varieties ( id, name ) )')
       .in('status', ['Ready', 'Delivered'])
       .eq('is_blend', false);
     if (from) query = query.gte('ready_date', from);
@@ -54,6 +57,17 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
         String(l.bache_code || '').toLowerCase().includes(texto)
         || String(nombreRef(l) || '').toLowerCase().includes(texto));
     }
+
+    // ── De dónde salió el café de cada bache ───────────────────
+    // No esta en el bache: sale de la materia que consumio. Un
+    // bache mixto lista sus origenes, porque decir solo el primero
+    // seria afirmar algo falso del resto.
+    const origenDe = await origenPorLote(sb, baches.map((l) => l.id));
+
+    // ── Qué baches ya salieron de bodega ───────────────────────
+    // El estado del bache dice Ready o Delivered, pero lo que
+    // importa acá es si el cafe todavia esta o ya salio.
+    const despachados = await despachadosDe(sb, baches.map((l) => l.id));
 
     // Los puntajes que ya hay, de las dos fuentes.
     const porLote = new Map();
@@ -80,6 +94,11 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
         id: l.id,
         bache_code: l.bache_code,
         reference_name: nombreRef(l),
+        varieties: (l.production_lot_varieties || [])
+          .map((j) => j.coffee_varieties && j.coffee_varieties.name)
+          .filter(Boolean),
+        origen: origenDe.get(l.id) || null,
+        despachado: despachados.has(l.id),
         process_type: l.process_type || null,
         processing_stage: l.processing_stage || null,
         kg_dried_output: l.kg_dried_output === null || l.kg_dried_output === undefined
@@ -119,6 +138,70 @@ exports.handler = requireAuth(['finca', 'forest', 'admin'], async (event, _ctx, 
     return serverErr(e);
   }
 });
+
+/**
+ * De dónde salió el café de cada bache.
+ *
+ * Sale de la materia que consumio: propio, el proveedor que lo
+ * vendio, o el pool del que se saco. Un bache mixto devuelve todos
+ * sus origenes — decir solo el primero seria afirmar algo falso del
+ * resto del cafe.
+ */
+async function origenPorLote(sb, ids) {
+  const out = new Map();
+  if (!ids || ids.length === 0) return out;
+
+  const { data: fuentes, error } = await sb
+    .from('lot_input_sources')
+    .select('production_lot_id, reception_id, pool_key, cost_basis')
+    .in('production_lot_id', ids);
+  if (error && !isMissingTable(error)) throw new Error(error.message);
+  if (!fuentes || fuentes.length === 0) return out;
+
+  // Los proveedores, en una sola vuelta.
+  const recIds = [...new Set(fuentes.map((f) => f.reception_id).filter(Boolean))];
+  const proveedorDe = new Map();
+  if (recIds.length > 0) {
+    const { data: recs, error: e2 } = await sb
+      .from('cherry_receptions')
+      .select('id, suppliers!left ( id, name )')
+      .in('id', recIds);
+    if (e2 && !isMissingTable(e2)) throw new Error(e2.message);
+    for (const r of recs || []) {
+      const n = r.suppliers && r.suppliers.name;
+      if (n) proveedorDe.set(r.id, n);
+    }
+  }
+
+  for (const f of fuentes) {
+    const etiqueta = f.cost_basis === 'own' ? 'Propio'
+      : (f.reception_id && proveedorDe.get(f.reception_id))
+        || (f.pool_key ? `Pool ${f.pool_key}` : null)
+      || (String(f.cost_basis || '').startsWith('purchase') ? 'Comprado' : null);
+    if (!etiqueta) continue;
+    if (!out.has(f.production_lot_id)) out.set(f.production_lot_id, new Set());
+    out.get(f.production_lot_id).add(etiqueta);
+  }
+  // A lista, para que el cliente no tenga que saber de Sets.
+  for (const [k, v] of out) out.set(k, [...v].sort());
+  return out;
+}
+
+/** Qué baches ya salieron en un envío confirmado. */
+async function despachadosDe(sb, ids) {
+  const out = new Set();
+  if (!ids || ids.length === 0) return out;
+  const { data, error } = await sb
+    .from('shipment_lots')
+    .select('production_lot_id, shipments!left ( status )')
+    .in('production_lot_id', ids);
+  if (error && !isMissingTable(error)) throw new Error(error.message);
+  for (const r of data || []) {
+    const st = r.shipments && r.shipments.status;
+    if (!st || st === 'confirmed') out.add(r.production_lot_id);
+  }
+  return out;
+}
 
 /** El nombre de la referencia, que viene embebido desde coffee_references. */
 function nombreRef(l) {

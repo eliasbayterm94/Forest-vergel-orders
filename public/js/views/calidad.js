@@ -128,10 +128,13 @@ export async function calidadView({ session } = {}) {
       return;
     }
 
-    const cols = ['Bache', 'Referencia', 'Proceso', 'Seco', 'kg', 'Hum.'];
+    // Variedad, origen y estado van junto al bache: son lo que
+    // identifica el café que se está catando, no metadatos.
+    const cols = ['Bache', 'Variedad', 'Origen', 'Estado',
+                  'Referencia', 'Proceso', 'Seco', 'kg', 'Hum.'];
     const thead = el('tr', {}, [
       ...cols.map((c, i) => el('th', {
-        class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${i >= 4 ? ' text-right' : ''}`,
+        class: `eyebrow text-left px-2 py-[7px] border-b border-sand whitespace-nowrap${i >= 7 ? ' text-right' : ''}`,
         text: c,
       })),
       ...['finca', 'forest'].map((s) => el('th', {
@@ -144,6 +147,14 @@ export async function calidadView({ session } = {}) {
       const err = estado.errores.get(b.id);
       const tr = el('tr', { class: err ? 'bg-crit-bg' : 'hover:bg-[#fcfcfa]' }, [
         td(b.bache_code, 'mono text-[10.5px] text-navy font-medium'),
+        // Un bache puede tener varias variedades: se listan todas.
+        td((b.varieties || []).join(', ') || '—'),
+        td((b.origen || []).join(', ') || '—'),
+        el('td', { class: 'px-2 py-[7px] border-b border-ink-50' }, [
+          b.despachado
+            ? el('span', { class: 'ctrm-pill muted', text: 'Despachado' })
+            : el('span', { class: 'ctrm-pill roll', text: 'Bodega' }),
+        ]),
         td(b.reference_name || '—'),
         td(b.process_type || '—'),
         td(b.ready_date ? fmtDate(b.ready_date) : '—'),

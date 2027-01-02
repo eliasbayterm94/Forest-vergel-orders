@@ -263,3 +263,81 @@ test('el listado reporta los KG que faltan por catar, no solo cuantos', async ()
   const r = await get(db());
   assert.equal(r.body.kg_sin_forest, 560);
 });
+
+// ── Variedad, origen y estado ───────────────────────────────────
+
+test('trae las variedades del bache, que pueden ser varias', async () => {
+  const seed = db({
+    production_lots: [{ ...LOT, id: 'l1', bache_code: '26-701',
+      production_lot_varieties: [
+        { coffee_varieties: { id: 'v1', name: 'Caturra' } },
+        { coffee_varieties: { id: 'v2', name: 'Gesha' } },
+      ] }],
+  });
+  const r = await get(seed);
+  assert.deepEqual(r.body.baches[0].varieties, ['Caturra', 'Gesha']);
+});
+
+test('un bache sin variedades devuelve lista vacía, no null', async () => {
+  // Una lista vacía se recorre; un null revienta el .join() del
+  // cliente en la primera fila sin variedad.
+  const r = await get(db());
+  assert.deepEqual(r.body.baches[0].varieties, []);
+});
+
+test('el origen sale de la materia: propio, proveedor o pool', async () => {
+  const seed = db({
+    production_lots: [
+      { ...LOT, id: 'l1', bache_code: '26-701' },
+      { ...LOT, id: 'l2', bache_code: '26-702' },
+    ],
+    lot_input_sources: [
+      { id: 'i1', production_lot_id: 'l1', cost_basis: 'own' },
+      { id: 'i2', production_lot_id: 'l2', cost_basis: 'purchase_identified', reception_id: 'r1' },
+    ],
+    cherry_receptions: [{ id: 'r1', suppliers: { id: 's1', name: 'Manzanares' } }],
+  });
+  const r = await get(seed);
+  const por = Object.fromEntries(r.body.baches.map((b) => [b.bache_code, b.origen]));
+  assert.deepEqual(por['26-701'], ['Propio']);
+  assert.deepEqual(por['26-702'], ['Manzanares']);
+});
+
+test('un bache MIXTO lista todos sus orígenes, no solo el primero', async () => {
+  // Decir solo el primero seria afirmar algo falso del resto del
+  // cafe de ese bache.
+  const seed = db({
+    production_lots: [{ ...LOT, id: 'l1', bache_code: '26-701' }],
+    lot_input_sources: [
+      { id: 'i1', production_lot_id: 'l1', cost_basis: 'own' },
+      { id: 'i2', production_lot_id: 'l1', cost_basis: 'purchase_pool', pool_key: 'regional' },
+    ],
+  });
+  const r = await get(seed);
+  assert.deepEqual(r.body.baches[0].origen, ['Pool regional', 'Propio']);
+});
+
+test('dice si el bache ya salió de bodega', async () => {
+  const seed = db({
+    production_lots: [
+      { ...LOT, id: 'l1', bache_code: '26-701' },
+      { ...LOT, id: 'l2', bache_code: '26-702' },
+    ],
+    shipment_lots: [
+      { id: 'sl1', production_lot_id: 'l2', shipments: { status: 'confirmed' } },
+    ],
+  });
+  const r = await get(seed);
+  const por = Object.fromEntries(r.body.baches.map((b) => [b.bache_code, b.despachado]));
+  assert.equal(por['26-701'], false, 'sigue en bodega');
+  assert.equal(por['26-702'], true, 'ya salió');
+});
+
+test('un envío sin confirmar NO cuenta como despachado', async () => {
+  const seed = db({
+    production_lots: [{ ...LOT, id: 'l1', bache_code: '26-701' }],
+    shipment_lots: [{ id: 'sl1', production_lot_id: 'l1', shipments: { status: 'draft' } }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.baches[0].despachado, false);
+});
