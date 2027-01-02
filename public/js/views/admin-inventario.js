@@ -13,6 +13,7 @@
 // estimación como un hecho.
 
 import { el, clear } from '../ui/el.js';
+import { balanceMasas } from './_balance-masas.js';
 import { api } from '../api.js';
 import { chrome, pageTitle } from './_chrome.js';
 import { fmtKg2, fmtDate } from '../ui/format.js';
@@ -116,6 +117,17 @@ export async function adminInventarioView() {
       : el('p', { class: 'text-[11px] text-crit mt-2',
           text: 'No hay tarifa vigente: lo que está en proceso no se puede estimar. '
               + 'Crea una versión en Configuración.' }),
+
+    // El balance de masas va DESPUES del valor: la pregunta "cuanta
+    // plata hay" es la que trae a alguien a esta pantalla; "cuadra
+    // el cafe" es la que se queda a revisar.
+    el('div', { class: 'mt-4' }, [
+      el('p', { class: 'eyebrow mb-1', text: 'Balance de masas' }),
+      el('p', { class: 'text-[11px] text-ink-500 mb-2',
+        text: 'Tres balances, no uno: cada etapa cambia el peso del café, '
+            + 'así que un solo "entró = salió" no puede cuadrar.' }),
+      balanceMasas(),
+    ]),
 
     detailSection(data),
     exportSection(),

@@ -1,0 +1,181 @@
+'use strict';
+
+// El balance de masas: tres balances, no uno.
+//
+// La cereza pierde ~75 % de su peso al secarse, así que un solo
+// "entró = salió" nunca cuadra. Lo que estas pruebas cuidan es que
+// cada balance compare cosas del mismo peso, y que ninguno afirme
+// que algo cuadra cuando nadie lo ha contado.
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createFakeSupabase } = require('./helpers/fake-supabase');
+const { loadHandler, setFake, postEvent, parseRes } = require('./helpers/fn-harness');
+
+const bal = loadHandler('mass-balance');
+
+const LOT = (id, code, entrada, seco, proc = 'Natural', etapa = 'cereza') => ({
+  id, bache_code: code, lot_code: code, status: 'Ready', lot_kind: 'main',
+  is_blend: false, process_type: proc, processing_stage: etapa,
+  kg_input_initial: entrada, kg_dried_output: seco,
+  ready_date: '2026-11-01', updated_at: '2026-11-01T00:00:00Z',
+});
+
+function db(extra = {}) {
+  return createFakeSupabase({
+    production_lots: [], cherry_receptions: [], lot_input_sources: [],
+    cost_pools: [], suppliers: [], lot_blend_components: [],
+    shipment_lots: [], lot_partials: [],
+    inventory_counts: [], inventory_count_lines: [],
+    ...extra,
+  });
+}
+const get = async (seed, role = 'admin') => {
+  setFake(seed);
+  return parseRes(await bal({
+    httpMethod: 'GET', headers: postEvent(null, { role }).headers, queryStringParameters: {},
+  }));
+};
+
+test('solo admin ve el balance', async () => {
+  for (const r of ['finca', 'forest']) assert.equal((await get(db(), r)).status, 403);
+  assert.equal((await get(db())).status, 200);
+});
+
+// ── 1 · Cereza ──────────────────────────────────────────────────
+
+test('sin conteo de patio NO dice que cuadra', async () => {
+  // Afirmar que cuadra sin haber contado es decir algo que nadie
+  // verificó. El conteo de hoy es solo de bodega.
+  const r = await get(db());
+  assert.equal(r.body.cereza.estado, 'sin_conteo');
+  assert.equal(r.body.cereza.contado, null);
+  assert.equal(r.body.cereza.diferencia, null);
+});
+
+// ── 2 · Secado ──────────────────────────────────────────────────
+
+test('marca el bache que se aparta de su cohorte', async () => {
+  // Cinco baches Natural·cereza: cuatro en ~4,0 y uno en 5,6.
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 404, 101),
+    LOT('c', '26-003', 396, 99),  LOT('d', '26-004', 400, 100),
+    LOT('e', '26-005', 560, 100),
+  ]});
+  const r = await get(seed);
+  const codes = r.body.secado.fuera_de_rango.map((f) => f.code);
+  assert.deepEqual(codes, ['26-005'], 'solo el que se aparta');
+  const f = r.body.secado.fuera_de_rango[0];
+  assert.ok(f.desviacion_pct > 15, `desviación ${f.desviacion_pct}%`);
+  assert.ok(f.kg_diferencia < 0, 'le salió MENOS seco del esperado');
+  assert.equal(f.kg_seco_esperado, 140, '560 / 4,0');
+});
+
+test('una cohorte de pocos baches no juzga a nadie', async () => {
+  // Con dos baches, la mediana es uno de ellos y la desviación del
+  // otro es pura aritmética, no una señal.
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 700, 100),
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.secado.fuera_de_rango.length, 0);
+  assert.equal(r.body.secado.cohortes.length, 0, 'ni se reporta la cohorte');
+});
+
+test('las cohortes son por proceso Y etapa: un seco no se compara con una cereza', async () => {
+  // Un bache que entra en seco da ~1x y uno en cereza ~4x. Meterlos
+  // en la misma bolsa marcaría a todos los de una etapa.
+  const seed = db({ production_lots: [
+    LOT('a', '26-001', 400, 100), LOT('b', '26-002', 404, 101),
+    LOT('c', '26-003', 396, 99),  LOT('d', '26-004', 400, 100),
+    LOT('e', '26-010', 100, 100, 'Natural', 'seco'),
+    LOT('f', '26-011', 101, 100, 'Natural', 'seco'),
+    LOT('g', '26-012', 99, 100, 'Natural', 'seco'),
+    LOT('h', '26-013', 100, 100, 'Natural', 'seco'),
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.secado.fuera_de_rango.length, 0, 'ninguno se marca');
+  assert.equal(r.body.secado.cohortes.length, 2, 'dos cohortes distintas');
+});
+
+test('el balance 2 DICE que su total no prueba nada', async () => {
+  // El rendimiento esperado sale de los mismos datos: el total
+  // siempre cuadra. Sin decirlo, el número se lee como un control.
+  const r = await get(db());
+  assert.match(r.body.secado.nota, /no prueba nada/);
+});
+
+test('una mezcla no entra al balance de secado', async () => {
+  // Su peso de entrada es una copia del seco: no tiene rendimiento.
+  const seed = db({ production_lots: [
+    { ...LOT('m', 'MZ-001', 500, 500), is_blend: true, blend_code: 'MZ-001' },
+  ]});
+  const r = await get(seed);
+  assert.equal(r.body.secado.baches, 0);
+});
+
+// ── 3 · Bodega ──────────────────────────────────────────────────
+
+test('bodega: producido menos lo que salió', async () => {
+  const seed = db({
+    production_lots: [LOT('a', '26-001', 400, 100), LOT('b', '26-002', 400, 100)],
+    lot_blend_components: [{ id: 'bc', source_lot_id: 'a', kg_dried_used: 30 }],
+    shipments: [{ id: 's1', status: 'confirmed' }],
+    shipment_lots: [{ id: 'sl', production_lot_id: 'b', kg_dried_shipped: 40,
+      kg_dried_merma: 0, lot_partial_id: null, shipments: { status: 'confirmed' } }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.producido, 200);
+  assert.equal(r.body.bodega.mezclado, 30);
+  assert.equal(r.body.bodega.despachado, 40);
+  assert.equal(r.body.bodega.debe_quedar, 130);
+});
+
+test('sin conteo aprobado, bodega tampoco dice que cuadra', async () => {
+  const seed = db({ production_lots: [LOT('a', '26-001', 400, 100)] });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.estado, 'sin_conteo');
+  assert.equal(r.body.bodega.diferencia, null);
+});
+
+test('un conteo CERRADO pero sin aprobar no cuenta', async () => {
+  // Todavía nadie revisó esas diferencias.
+  const seed = db({
+    production_lots: [LOT('a', '26-001', 400, 100)],
+    inventory_counts: [{ id: 'c1', scope: 'warehouse', status: 'closed', count_date: '2026-12-28' }],
+    inventory_count_lines: [{ id: 'l1', count_id: 'c1', production_lot_id: 'a', kg_counted: 90 }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.estado, 'sin_conteo');
+});
+
+test('con el conteo aprobado, compara y da la diferencia', async () => {
+  const seed = db({
+    production_lots: [LOT('a', '26-001', 400, 100)],
+    inventory_counts: [{ id: 'c1', scope: 'warehouse', status: 'approved',
+      count_date: '2026-12-28', approved_by: 'elias', approved_at: '2026-12-28T20:00:00Z' }],
+    inventory_count_lines: [{ id: 'l1', count_id: 'c1', production_lot_id: 'a', kg_counted: 90 }],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.contado, 90);
+  assert.equal(r.body.bodega.diferencia, -10);
+  assert.equal(r.body.bodega.estado, 'completo');
+  assert.equal(r.body.bodega.conteo.aprobado_por, 'elias');
+});
+
+test('un conteo PARCIAL se marca como parcial: lo no pesado no es faltante', async () => {
+  // Con dos baches y uno sin pesar, la diferencia de -100 no es
+  // pérdida: es que nadie pesó ese bache.
+  const seed = db({
+    production_lots: [LOT('a', '26-001', 400, 100), LOT('b', '26-002', 400, 100)],
+    inventory_counts: [{ id: 'c1', scope: 'warehouse', status: 'approved', count_date: '2026-12-28' }],
+    inventory_count_lines: [
+      { id: 'l1', count_id: 'c1', production_lot_id: 'a', kg_counted: 100 },
+      { id: 'l2', count_id: 'c1', production_lot_id: 'b', kg_counted: null },
+    ],
+  });
+  const r = await get(seed);
+  assert.equal(r.body.bodega.estado, 'parcial');
+  assert.equal(r.body.bodega.conteo.sin_contar, 1);
+  assert.equal(r.body.bodega.contado, 100, 'la línea vacía no suma cero');
+});

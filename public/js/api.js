@@ -188,6 +188,7 @@ export const api = {
   retroCosting:          (payload)  => request('POST', '/api/retro-costing', { body: payload }),
   inventoryValue:        (query)   => request('GET',  '/api/inventory-value',         { query }),
   lotsInventoryExport:   (query)   => request('GET',  '/api/lots-inventory-export',   { query }),
+  massBalance:           (query)   => request('GET',  '/api/mass-balance',              { query }),
   countsList:            (query)   => request('GET',  '/api/inventory-counts-list',      { query }),
   countOpen:             (body)    => request('POST', '/api/inventory-count-open',       { body }),
   countLinesSave:        (body)    => request('POST', '/api/inventory-count-lines-save', { body }),

@@ -194,6 +194,22 @@ const CANNED = {
         score: null, banda: null, status: 'Delivered' },
     ],
   },
+  '/api/mass-balance': {
+    cereza: { recibido: 1397718, consumido: 1394449, debe_quedar: 3269,
+      contado: null, diferencia: null, estado: 'sin_conteo' },
+    secado: { baches: 413, kg_entrada: 1343882, kg_seco: 333104,
+      umbral_pct: 15, cohortes: [{ cohorte: 'Natural·cereza', baches: 312, conversion_mediana: 4.01 }],
+      nota: 'El rendimiento esperado sale de la mediana… no prueba nada.',
+      fuera_de_rango: [
+        { code: '26-585', process_type: 'Natural', processing_stage: 'cereza',
+          kg_entrada: 1000, kg_seco: 179, kg_seco_esperado: 248,
+          kg_diferencia: -69, desviacion_pct: -27.8, fuera_de_banda: false },
+      ] },
+    bodega: { producido: 333104, mezclado: 48220, despachado: 261151, apartado: 0,
+      debe_quedar: 23733, contado: 23469, diferencia: -264,
+      conteo: { fecha: '2026-12-28', aprobado_por: 'elias', sin_contar: 0 },
+      estado: 'completo' },
+  },
   '/api/inventory-counts-list': {
     count: { id: 'c1', count_date: '2026-12-28', status: 'open',
       opened_by: 'admin', closed_by: null, approved_by: null },
@@ -2132,4 +2148,84 @@ test('conteo · aprobado, no se decide más', async () => {
     assert.doesNotMatch(node.textContent || '', /Aprobar conteo/);
     assert.match(node.textContent || '', /aprobó elias/);
   } finally { CANNED['/api/inventory-counts-list'] = prev; }
+});
+
+// ── El balance de masas ─────────────────────────────────────────
+
+test('balance · los tres, con su estado y su cifra', async () => {
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /CEREZA/i);
+  assert.match(txt, /SECADO/i);
+  assert.match(txt, /BODEGA/i);
+  assert.match(txt, /-264,00 kg/, 'la diferencia de bodega');
+  assert.equal(node.querySelectorAll('.ctrm-st').length, 3);
+});
+
+test('balance · el estado nunca va solo en color: ícono y palabra', async () => {
+  // Medí los colores de la app: ámbar y rojo son casi el mismo para
+  // un ojo daltónico. El color no puede cargar el significado solo.
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  for (const st of node.querySelectorAll('.ctrm-st')) {
+    assert.ok(st.querySelector('.ctrm-st-ic').textContent.trim(), 'tiene ícono');
+    assert.ok(st.querySelector('.ctrm-st-et').textContent.trim(), 'y palabra');
+  }
+});
+
+test('balance · sin conteo de patio NO dice que cuadra', async () => {
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  const cereza = [...node.querySelectorAll('.ctrm-st')]
+    .find((s) => /CEREZA/i.test(s.textContent));
+  assert.match(cereza.className, /mute/);
+  assert.match(cereza.textContent, /sin contar/);
+  assert.match(node.textContent || '', /no la compara contra nada/);
+});
+
+test('balance · el bloque de secado avisa que su total no prueba nada', async () => {
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(node.textContent || '', /no prueba nada/);
+});
+
+test('balance · lista los baches fuera de su cohorte', async () => {
+  const mod = await import(viewUrl('_balance-masas.js'));
+  const node = mod.balanceMasas();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(node.textContent || '', /26-585/);
+  assert.match(node.textContent || '', /-27,80 %/);
+});
+
+test('balance · un conteo parcial dice por qué la diferencia se ve grande', async () => {
+  // Sin esto, el faltante se lee como pérdida cuando en realidad es
+  // que nadie pesó esos baches.
+  const prev = CANNED['/api/mass-balance'];
+  CANNED['/api/mass-balance'] = { ...prev, bodega: { ...prev.bodega,
+    estado: 'parcial', conteo: { ...prev.bodega.conteo, sin_contar: 29 } } };
+  try {
+    const mod = await import(viewUrl('_balance-masas.js'));
+    const node = mod.balanceMasas();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.match(node.textContent || '', /29 baches sin pesar/);
+    assert.match(node.textContent || '', /más grande de lo real/);
+  } finally { CANNED['/api/mass-balance'] = prev; }
+});
+
+test('balance · sin conteo aprobado lo dice, y dice por qué', async () => {
+  const prev = CANNED['/api/mass-balance'];
+  CANNED['/api/mass-balance'] = { ...prev, bodega: { ...prev.bodega,
+    contado: null, diferencia: null, conteo: null, estado: 'sin_conteo' } };
+  try {
+    const mod = await import(viewUrl('_balance-masas.js'));
+    const node = mod.balanceMasas();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.match(node.textContent || '', /Ningún conteo aprobado/);
+    assert.match(node.textContent || '', /nadie ha revisado sus diferencias/);
+  } finally { CANNED['/api/mass-balance'] = prev; }
 });

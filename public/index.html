@@ -823,6 +823,57 @@
 
 
 
+
+      /* ── Balance de masas ──────────────────────────────────────
+         El estado NUNCA es solo color: cada tarjeta lleva ícono,
+         palabra y cifra. Medí los colores de estado de la app y el
+         ámbar y el rojo son casi el mismo color — ΔE 1,2 bajo
+         daltonismo deutan, 8,4 en visión normal, bajo el piso de 15.
+         Para un ojo daltónico "revisar" y "falta" se ven iguales, así
+         que el color no puede cargar el significado solo. */
+      .ctrm-sem{ display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+      @media (max-width:760px){ .ctrm-sem{ grid-template-columns:1fr; } }
+      .ctrm-st{ background:#fff; border:1px solid var(--sand); border-radius:var(--radius);
+                padding:13px 15px; border-left-width:4px; }
+      .ctrm-st.ok{ border-left-color:var(--ok); }
+      .ctrm-st.warn{ border-left-color:#b58900; }
+      .ctrm-st.bad{ border-left-color:var(--crit); }
+      .ctrm-st.mute{ border-left-color:var(--ink-200); }
+      .ctrm-st-top{ display:flex; align-items:center; gap:6px; margin-bottom:7px; }
+      .ctrm-st-ic{ width:17px; height:17px; border-radius:50%; display:flex;
+                   align-items:center; justify-content:center; font-size:10px;
+                   font-weight:700; color:#fff; flex-shrink:0; }
+      .ctrm-st.ok .ctrm-st-ic{ background:var(--ok); }
+      .ctrm-st.warn .ctrm-st-ic{ background:#b58900; }
+      .ctrm-st.bad .ctrm-st-ic{ background:var(--crit); }
+      .ctrm-st.mute .ctrm-st-ic{ background:var(--ink-300); }
+      .ctrm-st-nm{ font-family:var(--font-display); font-size:11px; color:var(--navy);
+                   text-transform:uppercase; letter-spacing:var(--ls-eyebrow); }
+      .ctrm-st-et{ margin-left:auto; font-family:var(--mono); font-size:9.5px;
+                   padding:2px 6px; border-radius:4px; background:var(--ink-50); color:var(--ink-500); }
+      .ctrm-st.ok .ctrm-st-et{ background:var(--ok-bg); color:var(--ok); }
+      .ctrm-st.warn .ctrm-st-et{ background:var(--warn-bg); color:#6b5600; }
+      .ctrm-st.bad .ctrm-st-et{ background:var(--crit-bg); color:var(--crit); }
+      .ctrm-st-big{ font-family:var(--mono); font-size:19px; line-height:1.1; color:var(--navy); }
+      .ctrm-st.ok .ctrm-st-big{ color:var(--ok); }
+      .ctrm-st.warn .ctrm-st-big{ color:#6b5600; }
+      .ctrm-st.bad .ctrm-st-big{ color:var(--crit); }
+      .ctrm-st-sub{ font-family:var(--mono); font-size:10px; color:var(--ink-500); margin-top:3px; }
+      .ctrm-bl-ln{ display:grid; grid-template-columns:18px 1fr 150px; gap:10px;
+                   padding:7px 18px; align-items:baseline; font-size:12px; color:var(--ink-700); }
+      .ctrm-bl-ln .s{ font-family:var(--mono); color:var(--ink-300); font-size:11px; text-align:center; }
+      .ctrm-bl-ln .v{ font-family:var(--mono); text-align:right; }
+      .ctrm-bl-ln.tot{ border-top:1px solid var(--sand); background:var(--ink-50); font-weight:600; }
+      .ctrm-bl-ln.tot .v{ color:var(--navy); }
+      .ctrm-bl-nota{ font-size:10px; color:var(--ink-500); padding:8px 18px 11px;
+                     border-top:1px solid var(--ink-50); line-height:1.45; }
+      @media (max-width:760px){
+        /* Bloque, no grilla: misma razón que en el centro de costeo. */
+        .ctrm-bl-ln{ display:block; padding:9px 16px; }
+        .ctrm-bl-ln .s{ display:none; }
+        .ctrm-bl-ln .v{ text-align:left; display:block; margin-top:2px; font-size:13px; }
+      }
+
       /* ── Conteo de bodega ──────────────────────────────────────
          Se usa con el teléfono en una mano y la balanza en la otra:
          una columna, el peso grande y nada más en el camino. */
