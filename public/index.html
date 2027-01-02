@@ -825,12 +825,25 @@
       /* ── Centro de costeo ──────────────────────────────────────
          Las causas, clicables. Agrupar por POR QUE y no por bache es
          lo que convierte una lista de 292 filas en cinco decisiones. */
-      .ctrm-causa{ display:grid; grid-template-columns:26px 1fr 72px 100px 160px; gap:10px;
-                   align-items:center; padding:9px 18px; border-top:1px solid var(--ink-50);
-                   cursor:pointer; background:none; border-left:0; border-right:0; border-bottom:0;
-                   width:100%; text-align:left; font:inherit; }
+      /* DOS REGLAS QUE NO SE PUEDEN SALTAR, las dos por Safari:
+         1. La fila NO es un <button>. Su accion ("Costear 273",
+            "Ver tarifas") si lo es, y un <button> o un <a> DENTRO de
+            otro <button> es HTML invalido: WebKit lo reubica y
+            termina dibujado encima del resto.
+         2. La grilla va en .c-in, no en el <button> de elegir la
+            causa. WebKit no respeta display:grid ni flex en un
+            <button>: mete los hijos en una caja anonima y se
+            encinan. En el iPhone tapaba la linea de kg. */
+      .ctrm-causa{ display:grid; grid-template-columns:1fr 160px; gap:10px; align-items:center;
+                   border-top:1px solid var(--ink-50); }
+      .ctrm-causa .c-sel{ display:block; width:100%; text-align:left; font:inherit;
+                          padding:9px 0 9px 18px; background:none; border:0; cursor:pointer; }
+      .ctrm-causa .c-in{ display:grid; grid-template-columns:26px 1fr 72px 100px;
+                         gap:10px; align-items:center; width:100%; }
+      .ctrm-causa .c-ac{ padding-right:18px; }
       .ctrm-causa:hover{ background:#fcfcfa; }
-      .ctrm-causa:focus-visible{ outline:2px solid var(--navy); outline-offset:-2px; }
+      .ctrm-causa:focus-within{ outline:2px solid var(--navy); outline-offset:-2px; }
+      .ctrm-causa .c-sel[disabled]{ cursor:default; opacity:.5; }
       .ctrm-causa.is-on{ background:var(--navy); }
       .ctrm-causa.is-on .c-tit, .ctrm-causa.is-on .c-det,
       .ctrm-causa.is-on .c-nb, .ctrm-causa.is-on .c-kg{ color:#fff; }
@@ -848,9 +861,12 @@
         /* Cinco columnas no caben en 390 px: se encimaban unas sobre
            otras y el boton tapaba los kg. En vertical cada cosa toma
            su linea, con el numero de causa como sangria. */
-        .ctrm-causa{
+        .ctrm-causa{ grid-template-columns:1fr; gap:0; }
+        .ctrm-causa .c-sel{ padding:13px 16px 4px; }
+        .ctrm-causa .c-ac{ padding:0 16px 13px; }
+        .ctrm-causa .c-in{
           display:flex; flex-wrap:wrap; align-items:center;
-          gap:5px 8px; padding:13px 16px;
+          gap:5px 8px;
         }
         .ctrm-causa .c-num{ flex:0 0 auto; }
         .ctrm-causa .c-tit{ flex:1 1 calc(100% - 34px); min-width:0; }
@@ -861,7 +877,7 @@
         .ctrm-causa .c-nb::after{ content:' ' attr(data-label); color:var(--ink-500); }
         .ctrm-causa.is-on .c-nb::after{ color:rgba(255,255,255,.75); }
         .ctrm-causa .c-kg::before{ content:'· '; color:var(--ink-300); }
-        .ctrm-causa .c-ac{ flex:1 1 100%; margin-left:34px; text-align:left; }
+        .ctrm-causa .c-ac{ margin-left:34px; text-align:left; }
       }
 
       /* ── Panel de "qué falta" ──────────────────────────────────

@@ -1775,9 +1775,9 @@ test('costeo · una causa sin nada pendiente no se puede abrir', async () => {
   const mod = await import(viewUrl('admin-costeo.js'));
   const node = await mod.adminCosteoView({ session: SESSIONS.admin });
   await new Promise((r) => setTimeout(r, 0));
-  const botones = [...node.querySelectorAll('.ctrm-causa')];
-  const sinTarifa = botones.find((b) => /Sin tarifa/.test(b.textContent));
-  assert.equal(sinTarifa.disabled, true);
+  const sinTarifa = [...node.querySelectorAll('.ctrm-causa')]
+    .find((b) => /Sin tarifa/.test(b.textContent));
+  assert.equal(sinTarifa.querySelector('.c-sel').disabled, true);
   assert.match(sinTarifa.textContent, /nada pendiente/);
 });
 
@@ -1798,7 +1798,7 @@ test('costeo · al cambiar de causa cambia la tabla', async () => {
   await new Promise((r) => setTimeout(r, 0));
   const corta = [...node.querySelectorAll('.ctrm-causa')]
     .find((b) => /Materia corta/.test(b.textContent));
-  corta.click();
+  corta.querySelector('.c-sel').click();
   await new Promise((r) => setTimeout(r, 0));
   const txt = node.textContent || '';
   assert.match(txt, /26-722/);
@@ -1900,4 +1900,35 @@ test('móvil · una celda con colspan no recibe etiqueta', async () => {
   const tr = el('tr', {}, [el('td', { colspan: '3', text: 'Total' }), el('td', { text: '9' })]);
   etiquetarFila(tr, ['Uno', 'Dos', 'Tres', 'Cuatro']);
   assert.equal(tr.children[0].getAttribute('data-label'), null);
+});
+
+test('costeo · la acción NO va dentro del botón de la fila', async () => {
+  // Un <button> o un <a> dentro de otro <button> es HTML inválido, y
+  // WebKit lo reubica: en el iPhone la acción terminaba dibujada
+  // encima de la línea de kg. Son hermanos, no padre e hijo.
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+
+  for (const sel of node.querySelectorAll('.ctrm-causa .c-sel')) {
+    assert.equal(sel.querySelectorAll('button, a').length, 0,
+      `"${sel.textContent.slice(0, 30)}" no puede contener otro interactivo`);
+  }
+  // Y la acción sigue existiendo, fuera de él.
+  const costear = [...node.querySelectorAll('.ctrm-causa')]
+    .find((f) => /Listos sin costo/.test(f.textContent));
+  assert.ok(costear.querySelector('.c-ac button'), 'la acción es un botón propio');
+});
+
+test('costeo · la grilla no va sobre el <button>, sino adentro', async () => {
+  // WebKit no respeta display:grid ni flex en un <button>: mete los
+  // hijos en una caja anónima y se encinan unos sobre otros.
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  for (const sel of node.querySelectorAll('.ctrm-causa .c-sel')) {
+    const dentro = sel.firstElementChild;
+    assert.equal(dentro && dentro.className, 'c-in',
+      'el botón lleva un envoltorio que es quien maqueta');
+  }
 });

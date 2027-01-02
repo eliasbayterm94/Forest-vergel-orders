@@ -59,26 +59,35 @@ export async function adminCosteoView() {
     const totalBaches = d.total_sin_costear || 0;
     const filas = causas.map((c) => {
       const on = c.clave === estado.causa;
-      const b = el('button', {
+
+      // La accion de la causa ES un boton (o un enlace). Por eso la
+      // FILA no puede serlo: un <button> o un <a> dentro de otro
+      // <button> es HTML invalido, y WebKit lo reubica y lo termina
+      // dibujando encima del resto. Elegir la causa es su propio
+      // boton, hermano de la accion, no su padre.
+      const sel = el('button', {
         type: 'button',
-        class: `ctrm-causa${on ? ' is-on' : ''}`,
+        class: 'c-sel',
         'aria-pressed': on ? 'true' : 'false',
         disabled: c.baches === 0,
       }, [
-        el('span', { class: 'c-num', text: String(c.orden) }),
-        el('span', { class: 'c-tit' }, [c.titulo, el('small', { class: 'c-det', text: c.detalle })]),
-        el('span', { class: 'c-nb', 'data-label': c.baches === 1 ? 'bache' : 'baches',
-          text: NUM0.format(c.baches) }),
-        el('span', { class: 'c-kg', text: kgDe(c) }),
-        el('span', { class: 'c-ac' }, [botonCausa(c)]),
+        // Y el <span> interno tampoco sobra: WebKit ignora
+        // display:grid y flex en un <button> y encina los hijos.
+        el('span', { class: 'c-in' }, [
+          el('span', { class: 'c-num', text: String(c.orden) }),
+          el('span', { class: 'c-tit' }, [c.titulo, el('small', { class: 'c-det', text: c.detalle })]),
+          el('span', { class: 'c-nb', 'data-label': c.baches === 1 ? 'bache' : 'baches',
+            text: NUM0.format(c.baches) }),
+          el('span', { class: 'c-kg', text: kgDe(c) }),
+        ]),
       ]);
       if (c.baches > 0) {
-        b.addEventListener('click', () => { estado.causa = c.clave; estado.sel.clear(); pintar(); });
-      } else {
-        b.style.opacity = '.5';
-        b.style.cursor = 'default';
+        sel.addEventListener('click', () => { estado.causa = c.clave; estado.sel.clear(); pintar(); });
       }
-      return b;
+      return el('div', { class: `ctrm-causa${on ? ' is-on' : ''}` }, [
+        sel,
+        el('span', { class: 'c-ac' }, [botonCausa(c)]),
+      ]);
     });
 
     // La nota de dependencia va bajo las mezclas: son las únicas que
@@ -115,7 +124,7 @@ export async function adminCosteoView() {
     if (c.accion === 'costear') {
       const b = el('button', { type: 'button', class: 'ctrm-chip',
         text: `Costear ${NUM0.format(c.baches)}` });
-      b.addEventListener('click', (ev) => { ev.stopPropagation(); costearTodos(c); });
+      b.addEventListener('click', () => costearTodos(c));
       return b;
     }
     // Registrar y corregir materia se hacen bache por bache: es una
