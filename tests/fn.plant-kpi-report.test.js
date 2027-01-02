@@ -335,24 +335,15 @@ test('con filtro puesto la respuesta AVISA que la meta no se recorta', async () 
   assert.equal(con.body.filtrado.process, 'Honey');
 });
 
-test('origin solo acepta own o purchased', async () => {
-  assert.equal((await call(db(), { year: '2027', quarter: '1', origin: 'x' })).status, 400);
-  assert.equal((await call(db(), { year: '2027', quarter: '1', origin: 'own' })).status, 200);
+test('origin ya no es un filtro: se ignora, no rompe', async () => {
+  // Salio de la pantalla por no valer la pena, y el parametro con
+  // el. Una llamada vieja con ?origin= no debe fallar.
+  const r = await call(db(), { year: '2027', quarter: '1', origin: 'own' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.filtrado, null);
 });
 
-test('un bache mixto cuenta como comprado, no como propio', async () => {
-  // Su costo lleva precio de compra: para el filtro lo que importa
-  // es si se pago cereza.
-  const seed = db({
-    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001' }],
-    lot_input_sources: [
-      { id: 'i1', production_lot_id: 'a', cost_basis: 'own' },
-      { id: 'i2', production_lot_id: 'a', cost_basis: 'purchase_pool' },
-    ],
-  });
-  assert.equal((await call(seed, { year: '2027', quarter: '1', origin: 'own' })).body.produccion.baches, 0);
-  assert.equal((await call(seed, { year: '2027', quarter: '1', origin: 'purchased' })).body.produccion.baches, 1);
-});
+
 
 // ── El bono ─────────────────────────────────────────────────────
 
@@ -385,4 +376,54 @@ test('bajo el 90% no paga nada de produccion', async () => {
   }));
   assert.equal(r.body.produccion.cumple, 0);
   assert.equal(r.body.bono, 0);
+});
+
+// ── Las metas, visibles ─────────────────────────────────────────
+//
+// "521.818" sin su meta al lado no dice si el trimestre cumplio, y
+// el total del año no estaba en ningun lado: habia que sumar cuatro
+// tarjetas a mano.
+
+test('cada trimestre de la franja trae SU meta', async () => {
+  const r = await call(db());
+  for (const t of r.body.anio.trimestres) {
+    assert.ok(t.meta, `Q${t.quarter} sin meta`);
+    assert.equal(typeof t.meta.kg_cherry_equivalent, 'number');
+  }
+  // Q1 tiene las tres metas sembradas; los otros no tienen ninguna.
+  assert.equal(r.body.anio.trimestres[0].meta.kg_cherry_equivalent, 300000);
+  assert.equal(r.body.anio.trimestres[1].meta.kg_cherry_equivalent, 0);
+});
+
+test('el resumen del AÑO viene aunque se pida un trimestre', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 200000 }],
+  }), { year: '2027', quarter: '1' });
+  assert.equal(r.body.quarter, 1, 'el periodo sigue siendo el trimestre');
+  // pero el año entero viene al lado
+  assert.equal(r.body.anio.meta.kg_cherry_equivalent, 300000);
+  assert.equal(r.body.anio.produccion.kg_cereza_equivalente, 200000);
+  assert.equal(r.body.anio.produccion.falta, 100000);
+});
+
+test('pasarse de la meta NO deja "faltan -50.000 kg"', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 400000 }],
+  }));
+  assert.equal(r.body.anio.produccion.falta, 0, 'cero, nunca negativo');
+});
+
+test('sin metas cargadas, lo que falta es null y no cero', async () => {
+  // Cero se lee como "ya llegaste". Son cosas distintas.
+  const r = await call(createFakeSupabase({
+    monthly_kpi_targets: [], production_lots: [], shipment_lots: [], lot_quality_scores: [],
+  }));
+  assert.equal(r.body.anio.produccion.falta, null);
+});
+
+test('el resumen dice cuantos trimestres pagaron produccion', async () => {
+  const r = await call(db({
+    production_lots: [{ ...LOT, id: 'a', bache_code: '27-001', kg_input_initial: 300000 }],
+  }));
+  assert.equal(r.body.anio.trimestres_que_pagaron_produccion, 1);
 });

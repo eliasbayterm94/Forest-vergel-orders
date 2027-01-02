@@ -72,6 +72,20 @@ export async function calidadView({ session } = {}) {
     guardarBtn.textContent = n === 0 ? 'Guardar' : `Guardar ${n} ${n === 1 ? 'puntaje' : 'puntajes'}`;
   }
 
+  /**
+   * Recargar BORRA lo escrito. Con 40 puntajes digitados, tocar un
+   * filtro sin querer perdía el trabajo de media mañana en silencio.
+   * Ahora se pregunta; si el usuario dice que no, el filtro se
+   * revierte a como estaba.
+   */
+  function confirmarDescarte() {
+    const n = pendientes().length;
+    if (n === 0) return true;
+    return window.confirm(
+      `Tienes ${n} ${n === 1 ? 'puntaje escrito' : 'puntajes escritos'} sin guardar.\n\n`
+      + 'Si recargas la lista se pierden. ¿Seguir de todas formas?');
+  }
+
   async function cargar() {
     await withBusy(verBtn, 'Cargando…', async () => {
       try {
@@ -181,6 +195,7 @@ export async function calidadView({ session } = {}) {
       class: 'ctrm-input mono w-20 text-right',
       placeholder: actual ? NUM2.format(actual.score) : '—',
       'aria-label': `Puntaje ${source} de ${b.bache_code}`,
+      'data-col': source,
     });
     input.addEventListener('input', () => {
       const k = `${b.id}|${source}`;
@@ -188,6 +203,18 @@ export async function calidadView({ session } = {}) {
       if (input.value === '') editado.delete(k);
       else editado.set(k, { ...prev, score: input.value });
       refrescarBoton();
+    });
+    // Enter baja a la fila siguiente, como en cualquier hoja de
+    // cálculo. Sin esto, cargar 40 cataciones es 40 tabulaciones
+    // que además pasan por los otros campos de la fila.
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      ev.preventDefault();
+      const todos = [...cuerpo.querySelectorAll(`input[data-col="${source}"]`)];
+      const i = todos.indexOf(input);
+      const siguiente = todos[i + (ev.key === 'ArrowUp' ? -1 : 1)];
+      if (siguiente) { siguiente.focus(); siguiente.select(); }
+      else if (!guardarBtn.disabled) guardarBtn.focus();   // al final, al botón
     });
     return el('td', { class: 'px-2 py-[7px] border-b border-ink-50' }, [
       el('div', { class: 'flex items-center gap-2' }, [
@@ -237,10 +264,32 @@ export async function calidadView({ session } = {}) {
     });
   }
 
-  verBtn.addEventListener('click', cargar);
+  verBtn.addEventListener('click', () => { if (confirmarDescarte()) cargar(); });
   guardarBtn.addEventListener('click', guardar);
-  buscarInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') cargar(); });
-  pendCheck.addEventListener('change', cargar);
+  buscarInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && confirmarDescarte()) cargar();
+  });
+  pendCheck.addEventListener('change', () => {
+    if (confirmarDescarte()) { cargar(); return; }
+    // El usuario dijo que no: la casilla vuelve a como estaba, o
+    // quedaría mostrando un filtro que no se aplicó.
+    pendCheck.checked = !pendCheck.checked;
+  });
+
+  // Cerrar la pestaña o navegar fuera también pierde lo escrito.
+  const avisoSalida = (ev) => {
+    if (pendientes().length === 0) return undefined;
+    ev.preventDefault();
+    ev.returnValue = '';      // lo que exigen los navegadores
+    return '';
+  };
+  window.addEventListener('beforeunload', avisoSalida);
+  // Y se quita al salir de la vista, o seguiría avisando en otras
+  // pantallas donde no hay nada escrito.
+  window.addEventListener('hashchange', function quitar() {
+    window.removeEventListener('beforeunload', avisoSalida);
+    window.removeEventListener('hashchange', quitar);
+  });
 
   await cargar();
 

@@ -143,14 +143,22 @@ const CANNED = {
     bono: 40,
     anio: {
       bono_promedio: 44.8,
+      meta: { kg_cherry_equivalent: 3003000, rotation_days: 30, meses_con_meta: 12 },
+      produccion: { kg_cereza_equivalente: 2479418, pct: 82.6, cumple: 0, falta: 523582 },
+      rotacion: { dias_promedio: 29.1, pct: 100, cumple: 100, baches: 269 },
+      trimestres_que_pagaron_produccion: 1,
       trimestres: [
-        { quarter: 1, bono: 60, produccion: { pct: 158.1, cumple: 100, kg_cereza_equivalente: 521818 },
+        { quarter: 1, bono: 60, meta: { kg_cherry_equivalent: 330000, rotation_days: 40 },
+          produccion: { pct: 158.1, cumple: 100, kg_cereza_equivalente: 521818 },
           rotacion: { pct: null, cumple: null, dias_promedio: null, baches: 0 }, calidad: { nivel: null } },
-        { quarter: 2, bono: 40, produccion: { pct: 83.6, cumple: 0, kg_cereza_equivalente: 702162 },
+        { quarter: 2, bono: 40, meta: { kg_cherry_equivalent: 840000, rotation_days: 35 },
+          produccion: { pct: 83.6, cumple: 0, kg_cereza_equivalente: 702162 },
           rotacion: { pct: 100, cumple: 100, dias_promedio: 27.1, baches: 95 }, calidad: { nivel: 1 } },
-        { quarter: 3, bono: 39.2, produccion: { pct: 59.3, cumple: 0, kg_cereza_equivalente: 587565 },
+        { quarter: 3, bono: 39.2, meta: { kg_cherry_equivalent: 990000, rotation_days: 30 },
+          produccion: { pct: 59.3, cumple: 0, kg_cereza_equivalente: 587565 },
           rotacion: { pct: 98, cumple: 98, dias_promedio: 30.2, baches: 88 }, calidad: { nivel: null } },
-        { quarter: 4, bono: 40, produccion: { pct: 79.2, cumple: 0, kg_cereza_equivalente: 667873 },
+        { quarter: 4, bono: 40, meta: { kg_cherry_equivalent: 843000, rotation_days: 30 },
+          produccion: { pct: 79.2, cumple: 0, kg_cereza_equivalente: 667873 },
           rotacion: { pct: 100, cumple: 100, dias_promedio: 29.5, baches: 86 }, calidad: { nivel: 1 } },
       ],
     },
@@ -1175,4 +1183,130 @@ test('calidad · una sola fecha para toda la tanda', async () => {
   assert.equal(fechas.length, 3);
   const cat = fechas[2];
   assert.ok(cat.getAttribute('max'), 'no deja catar en el futuro');
+});
+
+// ── Las metas, visibles ─────────────────────────────────────────
+
+test('kpi-planta · la meta del AÑO se ve sin sumar a mano', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  assert.match(txt, /Meta 2026 · producción/);
+  assert.match(txt, /2\.479\.418/);
+  assert.match(txt, /3\.003\.000/);
+  assert.match(txt, /82,6%/, 'el % del año va con decimal');
+  // Lo accionable: cuánto falta.
+  assert.match(txt, /faltan 523\.582/);
+  assert.match(txt, /1 de 4 trimestres/);
+});
+
+test('kpi-planta · cada trimestre muestra logrado / meta', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /521\.818 \/ 330\.000/);
+  assert.match(txt, /587\.565 \/ 990\.000/);
+  assert.match(txt, /meta rotación 40 d/);
+});
+
+test('kpi-planta · sin metas cargadas lo dice, no muestra cero', async () => {
+  // Un año sin metas con la banda en 0 % se lee como que no se
+  // produjo nada, cuando lo que falta es contra qué medir.
+  const prev = CANNED['/api/plant-kpi-report'];
+  CANNED['/api/plant-kpi-report'] = {
+    ...prev,
+    anio: { ...prev.anio, meta: { kg_cherry_equivalent: 0, rotation_days: null },
+            produccion: { kg_cereza_equivalente: 120000, pct: null, cumple: null, falta: null } },
+  };
+  try {
+    const mod = await import(viewUrl('kpi-planta.js'));
+    const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /Sin metas cargadas/);
+    assert.ok(!/faltan/.test(txt), 'no dice cuánto falta si no hay meta');
+  } finally {
+    CANNED['/api/plant-kpi-report'] = prev;
+  }
+});
+
+test('kpi-planta · el filtro de Origen ya no está', async () => {
+  const mod = await import(viewUrl('kpi-planta.js'));
+  const node = await mod.kpiPlantaView({ session: SESSIONS.finca });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.ok(!/Origen/.test(txt));
+  assert.ok(!/Comprado/.test(txt));
+  assert.match(txt, /Proceso/, 'el de proceso sí sigue');
+});
+
+// ── Calidad: no perder lo escrito, y Enter baja ─────────────────
+
+test('calidad · recargar con puntajes escritos PREGUNTA antes de borrar', async () => {
+  // Con 40 puntajes digitados, tocar un filtro sin querer perdía el
+  // trabajo de media mañana en silencio.
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+
+  const input = node.querySelector('input[type="number"]');
+  input.value = '87.5';
+  input.dispatchEvent(new win.Event('input', { bubbles: true }));
+
+  let preguntó = false;
+  const orig = win.confirm;
+  win.confirm = (msg) => { preguntó = /sin guardar/.test(msg); return false; };
+  try {
+    const ver = [...node.querySelectorAll('button')].find((b) => b.textContent === 'Ver');
+    ver.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(preguntó, 'preguntó antes de descartar');
+  } finally { win.confirm = orig; }
+});
+
+test('calidad · decir que no revierte la casilla, no la deja mintiendo', async () => {
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+
+  const input = node.querySelector('input[type="number"]');
+  input.value = '86';
+  input.dispatchEvent(new win.Event('input', { bubbles: true }));
+
+  const check = node.querySelector('input[type="checkbox"]');
+  const antes = check.checked;
+  const orig = win.confirm;
+  win.confirm = () => false;
+  try {
+    check.checked = !antes;
+    check.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(check.checked, antes, 'la casilla vuelve a como estaba');
+  } finally { win.confirm = orig; }
+});
+
+test('calidad · Enter baja a la siguiente fila', async () => {
+  // Sin esto, cargar 40 cataciones son 40 tabulaciones que además
+  // pasan por los otros campos de la fila.
+  const mod = await import(viewUrl('calidad.js'));
+  const node = await mod.calidadView({ session: SESSIONS.forest });
+  await new Promise((r) => setTimeout(r, 0));
+  const win = node.ownerDocument.defaultView;
+  // focus() no hace nada sobre un árbol suelto: hay que montarlo.
+  node.ownerDocument.body.appendChild(node);
+  const inputs = [...node.querySelectorAll('input[data-col="forest"]')];
+  assert.equal(inputs.length, 2);
+
+  inputs[0].focus();
+  inputs[0].dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(node.ownerDocument.activeElement, inputs[1], 'Enter bajó');
+
+  inputs[1].dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  assert.equal(node.ownerDocument.activeElement, inputs[0], 'la flecha sube');
+  node.remove();
 });

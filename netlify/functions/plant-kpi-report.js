@@ -10,7 +10,7 @@ const {
 } = require('./_lib/plantKpi');
 
 /**
- * GET /plant-kpi-report?year=2027[&quarter=1][&process=Natural][&origin=own]
+ * GET /plant-kpi-report?year=2027[&quarter=1][&process=Natural]
  *   (admin, forest, finca)
  *
  * Los tres KPI. Mide, no paga.
@@ -31,10 +31,10 @@ const {
  * que el tablero pinte el año sin pedir cuatro veces, y el detalle
  * bache por bache del periodo elegido (`baches`), para la tabla.
  *
- * Los filtros `process` y `origin` recortan QUÉ BACHES entran. Ojo:
- * la meta no se recorta con ellos — es del total —, así que con un
- * filtro puesto el % contra meta deja de ser el del bono. La
- * respuesta lo marca en `filtrado`.
+ * El filtro `process` recorta QUÉ BACHES entran. Ojo: la meta no se
+ * recorta con él — es del total —, así que con el filtro puesto el %
+ * contra meta deja de ser el del bono. La respuesta lo marca en
+ * `filtrado`.
  */
 const QUARTER_MONTHS = { 1: [1, 2, 3], 2: [4, 5, 6], 3: [7, 8, 9], 4: [10, 11, 12] };
 
@@ -51,10 +51,6 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
   if (tieneQ && !QUARTER_MONTHS[quarter]) return badReq('quarter debe ser 1 a 4', 'INVALID_QUARTER');
 
   const proceso = (q.process || '').trim() || null;
-  const origen = (q.origin || '').trim() || null;   // 'own' | 'purchased'
-  if (origen && origen !== 'own' && origen !== 'purchased') {
-    return badReq('origin debe ser own o purchased', 'INVALID_ORIGIN');
-  }
 
   try {
     const sb = getSupabase();
@@ -86,14 +82,8 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
     if (lotErr) throw new Error(lotErr.message);
     let all = (lots || []).filter((l) => (l.lot_kind || 'main') === 'main');
 
-    // El filtro de proceso recorta los baches; el de origen necesita
-    // saber de dónde salió la materia, que vive en otra tabla.
     if (proceso) {
       all = all.filter((l) => String(l.process_type || '').toLowerCase() === proceso.toLowerCase());
-    }
-    if (origen) {
-      const porLote = await origenPorLote(sb, all.map((l) => l.id));
-      all = all.filter((l) => porLote.get(l.id) === origen);
     }
     const byId = new Map(all.map((l) => [l.id, l]));
 
@@ -136,6 +126,9 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
       return {
         quarter: n,
         bono: r.bono,
+        // La meta va junto al logro: "521.818" sin su meta al lado no
+        // dice si el trimestre cumplio. Era el dato que faltaba.
+        meta: r.meta,
         produccion: { pct: r.produccion.pct, cumple: r.produccion.cumple,
                       kg_cereza_equivalente: r.produccion.kg_cereza_equivalente },
         rotacion: { pct: r.rotacion.pct, cumple: r.rotacion.cumple,
@@ -148,18 +141,43 @@ exports.handler = requireAuth(['admin', 'forest', 'finca'], async (event) => {
       ? round2(conBono.reduce((s, t) => s + t.bono, 0) / conBono.length)
       : null;
 
+    // El AÑO entero, aunque el periodo elegido sea un trimestre: es
+    // el numero con el que se cierra, y sumarlo a mano desde cuatro
+    // tarjetas no es ver una meta.
+    const anual = periodo(ctx, [1,2,3,4,5,6,7,8,9,10,11,12]);
+    const resumenAnual = {
+      meta: anual.meta,
+      produccion: {
+        kg_cereza_equivalente: anual.produccion.kg_cereza_equivalente,
+        pct: anual.produccion.pct,
+        cumple: anual.produccion.cumple,
+        // Cuanto falta, que es lo accionable. Nunca negativo: pasarse
+        // de la meta no es "faltan -50.000 kg".
+        falta: anual.meta.kg_cherry_equivalent > 0
+          ? Math.max(0, round2(anual.meta.kg_cherry_equivalent - anual.produccion.kg_cereza_equivalente))
+          : null,
+      },
+      rotacion: {
+        dias_promedio: anual.rotacion.dias_promedio,
+        pct: anual.rotacion.pct,
+        cumple: anual.rotacion.cumple,
+        baches: anual.rotacion.baches,
+      },
+      trimestres_que_pagaron_produccion: trimestres.filter((t) => t.produccion.cumple > 0).length,
+    };
+
     // ── El periodo elegido, con detalle ────────────────────────
     const meses = quarter ? QUARTER_MONTHS[quarter] : [1,2,3,4,5,6,7,8,9,10,11,12];
     const sel = periodo(ctx, meses, { detalle: true });
 
     return ok({
       year, quarter, desde: sel.desde, hasta: sel.hasta,
-      filtrado: (proceso || origen)
-        ? { process: proceso, origin: origen,
+      filtrado: proceso
+        ? { process: proceso,
             aviso: 'La meta es del total y no se recorta con el filtro: '
                  + 'el % contra meta deja de ser el del bono.' }
         : null,
-      anio: { trimestres, bono_promedio: bonoAnual },
+      anio: { trimestres, bono_promedio: bonoAnual, ...resumenAnual },
       meta: sel.meta,
       produccion: sel.produccion,
       rotacion: sel.rotacion,
@@ -305,29 +323,6 @@ function bandaDe(score) {
   if (score >= 87) return 'n2';
   if (score >= 86) return 'n1';
   return 'bajo';
-}
-
-/**
- * De dónde salió la materia de cada bache: 'own' si TODO lo que
- * consumió es café propio, 'purchased' si algo vino de una compra.
- * Un bache mixto cuenta como comprado: su costo lleva precio de
- * compra, y para el filtro lo que importa es si se pagó cereza.
- */
-async function origenPorLote(sb, ids) {
-  const out = new Map();
-  if (!ids || ids.length === 0) return out;
-  const { data, error } = await sb
-    .from('lot_input_sources')
-    .select('production_lot_id, cost_basis')
-    .in('production_lot_id', ids);
-  if (error && !isMissingTable(error)) throw new Error(error.message);
-  for (const r of data || []) {
-    const comprado = String(r.cost_basis || '').startsWith('purchase');
-    const prev = out.get(r.production_lot_id);
-    if (prev === 'purchased') continue;
-    out.set(r.production_lot_id, comprado ? 'purchased' : 'own');
-  }
-  return out;
 }
 
 function round2(n) { return Math.round(Number(n) * 100) / 100; }

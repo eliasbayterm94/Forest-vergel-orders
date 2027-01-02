@@ -40,11 +40,17 @@ const BANDAS = {
 const NUM2 = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 const NUM0 = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 const KG2  = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Las cifras del año son millones: dos decimales ahí son ruido que
+// estorba para comparar "2.479.418" contra "3.003.000".
+const KG0  = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
 
 // Intl.format(undefined) devuelve "NaN", que en una pantalla de
 // desempeño se lee como un dato roto. Un campo que no vino es un
 // guion, no un NaN.
 function pct(v)  { return hay(v) ? `${NUM0.format(Number(v))}%` : '—'; }
+// El % del año es el numero que cierra el anio: 82,6 y 83 no dicen
+// lo mismo cuando faltan medio millon de kilos.
+function pct1(v) { return hay(v) ? `${NUM2.format(Number(v))}%` : '—'; }
 function num2(v) { return hay(v) ? NUM2.format(Number(v)) : '—'; }
 function kg2(v)  { return hay(v) ? KG2.format(Number(v)) : '—'; }
 function hay(v)  { return v !== null && v !== undefined && Number.isFinite(Number(v)); }
@@ -55,7 +61,6 @@ export async function kpiPlantaView() {
     year: now.getUTCFullYear(),
     quarter: Math.floor(now.getUTCMonth() / 3) + 1,
     process: null,
-    origin: null,
     banda: null,           // filtra solo la tabla de detalle
   };
 
@@ -72,7 +77,6 @@ export async function kpiPlantaView() {
         year: String(estado.year),
         ...(estado.quarter ? { quarter: String(estado.quarter) } : {}),
         ...(estado.process ? { process: estado.process } : {}),
-        ...(estado.origin ? { origin: estado.origin } : {}),
       });
       clear(panel);
       panel.append(...render(r, estado, load));
@@ -100,9 +104,6 @@ export async function kpiPlantaView() {
         [{ v: null, t: 'Todos' }, { v: 'Natural', t: 'Natural' },
          { v: 'Honey', t: 'Honey' }, { v: 'Lavado', t: 'Lavado' }],
         estado.process, (v) => { estado.process = v; estado.banda = null; load(); }),
-      grupoChips('Origen',
-        [{ v: null, t: 'Todos' }, { v: 'purchased', t: 'Comprado' }, { v: 'own', t: 'Propio' }],
-        estado.origin, (v) => { estado.origin = v; estado.banda = null; load(); }),
     );
   }
 
@@ -136,6 +137,11 @@ function grupoChips(titulo, opciones, activo, onPick, acento = false) {
 function render(r, estado, reload) {
   const out = [];
 
+  // ── La meta del año ─────────────────────────────────────────
+  // Va primero porque es contra lo que se mide todo lo demás, y
+  // antes había que sumarla a mano desde cuatro tarjetas.
+  out.push(bandaMetas(r));
+
   // ── La franja del año ───────────────────────────────────────
   const strip = el('div', { class: 'ctrm-yearstrip' },
     (r.anio?.trimestres || []).map((t) => {
@@ -148,11 +154,16 @@ function render(r, estado, reload) {
         el('p', { class: 'q-name', text: `Q${t.quarter}` }),
         el('p', { class: 'q-bono', text: pct(t.bono) }),
         el('p', { class: 'q-sub', text: meta ? meta.sub : '' }),
+        // Logrado / meta: el número solo no dice si el trimestre cumplió.
+        el('p', { class: 'q-meta', text: logradoSobreMeta(t) }),
         el('div', { class: 'mt-[9px] space-y-[3px]' }, [
           miniMeter('P', t.produccion.pct, t.produccion.cumple),
           miniMeter('R', t.rotacion.pct, t.rotacion.cumple),
         ]),
-      ]);
+        hay(t.meta?.rotation_days)
+          ? el('p', { class: 'q-rot', text: `meta rotación ${NUM0.format(t.meta.rotation_days)} d` })
+          : null,
+      ].filter(Boolean));
       cell.addEventListener('click', () => {
         estado.quarter = estado.quarter === t.quarter ? null : t.quarter;
         estado.banda = null;
@@ -163,7 +174,7 @@ function render(r, estado, reload) {
   out.push(strip);
   out.push(el('p', {
     class: 'text-[10px] text-ink-300 mono mt-[5px]',
-    text: 'P producción · R rotación · verde paga, rojo no · clic cambia el detalle',
+    text: 'logrado / meta · P producción · R rotación · clic cambia el detalle',
   }));
 
   if (r.filtrado) {
@@ -204,6 +215,65 @@ function render(r, estado, reload) {
   out.push(...seccionDetalle(r, estado, reload));
 
   return out;
+}
+
+/** "521.818 / 330.000 · 158%", o lo que se pueda decir. */
+function logradoSobreMeta(t) {
+  const logrado = t.produccion?.kg_cereza_equivalente;
+  const meta = t.meta?.kg_cherry_equivalent;
+  if (!hay(meta) || Number(meta) <= 0) {
+    return hay(logrado) ? `${KG0.format(logrado)} · sin meta` : 'sin meta';
+  }
+  return `${KG0.format(logrado || 0)} / ${KG0.format(meta)} · ${pct(t.produccion?.pct)}`;
+}
+
+/**
+ * La banda de metas del año.
+ *
+ * El año NO paga nada — el bono es por trimestre —, así que su % se
+ * pinta en ámbar y no en rojo: es avance, no veredicto. Pintarlo
+ * rojo se leería como un incumplimiento que no existe.
+ */
+function bandaMetas(r) {
+  const a = r.anio || {};
+  const meta = a.meta?.kg_cherry_equivalent;
+  const logrado = a.produccion?.kg_cereza_equivalente;
+  const p = a.produccion?.pct;
+
+  if (!hay(meta) || Number(meta) <= 0) {
+    return el('div', { class: 'ctrm-metas' }, [
+      el('div', { class: 'm-fila' }, [
+        el('span', { class: 'm-tit', text: `Meta ${r.year} · producción` }),
+        el('span', { class: 'm-nota',
+          text: 'Sin metas cargadas para este año. El tablero mide el avance, pero no contra qué.' }),
+      ]),
+    ]);
+  }
+
+  const tono = !hay(p) ? 'none' : (Number(p) >= 90 ? 'ok' : 'warn');
+  const pagaron = a.trimestres_que_pagaron_produccion;
+
+  return el('div', { class: 'ctrm-metas' }, [
+    el('div', { class: 'm-fila' }, [
+      el('span', { class: 'm-tit', text: `Meta ${r.year} · producción` }),
+      el('span', { class: 'm-cifra' }, [
+        el('b', { text: KG0.format(logrado || 0) }),
+        `de ${KG0.format(meta)} kg eq.`,
+      ]),
+      el('span', { class: `m-pct ${tono === 'ok' ? 'text-ok' : 'text-warn'}`, text: pct1(p) }),
+    ]),
+    meter(p, tono, { en: 90, texto: '90% paga' }),
+    el('div', { class: 'm-fila mt-[20px]' }, [
+      el('span', { class: 'm-nota',
+        text: hay(a.produccion?.falta) && a.produccion.falta > 0
+          ? `faltan ${KG0.format(a.produccion.falta)} kg eq. para la meta del año`
+          : 'meta del año alcanzada' }),
+      hay(pagaron)
+        ? el('span', { class: 'm-nota ml-auto',
+            text: `${pagaron} de 4 trimestres pagó producción` })
+        : null,
+    ].filter(Boolean)),
+  ]);
 }
 
 function pastilla(nombre, cumple) {
