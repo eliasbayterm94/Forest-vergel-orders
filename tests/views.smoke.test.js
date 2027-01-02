@@ -194,6 +194,40 @@ const CANNED = {
         score: null, banda: null, status: 'Delivered' },
     ],
   },
+  '/api/costing-center': {
+    total_sin_costear: 292, hay_tarifas: true, tarifa_mas_antigua: '2026-01-01',
+    causas: [
+      { clave: 'sin_materia', orden: 1, titulo: 'Sin materia registrada',
+        detalle: 'No se sabe de dónde salió el café. Ni el SQL puede adivinarlo.',
+        accion: 'registrar_materia', baches: 4, kg_entrada: 3502, kg_seco: 0,
+        lotes: [
+          { id: 'l1', code: '26-738', status: 'Drying', start_date: '2026-12-24',
+            ready_date: null, kg_input_initial: 2538, kg_dried_output: null,
+            kg_materia: 0, processing_stage: 'cereza' },
+          { id: 'l2', code: '26-679', status: 'Drying', start_date: '2026-11-26',
+            ready_date: null, kg_input_initial: 793, kg_dried_output: null,
+            kg_materia: 0, processing_stage: 'cereza' },
+        ] },
+      { clave: 'materia_corta', orden: 2, titulo: 'Materia corta',
+        detalle: 'Tiene origen, pero por menos kg de los que entraron.',
+        accion: 'corregir_materia', baches: 3, kg_entrada: 264, kg_seco: 0,
+        lotes: [{ id: 'l3', code: '26-722', status: 'Drying', start_date: '2026-12-17',
+          ready_date: null, kg_input_initial: 70, kg_dried_output: null,
+          kg_materia: 6, kg_faltantes: 64, processing_stage: 'cereza' }] },
+      { clave: 'sin_tarifa', orden: 3, titulo: 'Sin tarifa a su fecha',
+        detalle: 'Hay materia, pero no hay T1/T2 vigente ese día.',
+        accion: 'ver_tarifas', baches: 0, kg_entrada: 0, kg_seco: 0, lotes: [] },
+      { clave: 'listo_sin_costo', orden: 4, titulo: 'Listos sin costo cerrado',
+        detalle: 'Salieron en seco sin costearse. Se pueden costear ya.',
+        accion: 'costear', baches: 273, kg_entrada: 0, kg_seco: 44888, lotes: [] },
+      { clave: 'mezcla_bloqueada', orden: 5, titulo: 'Mezclas con componente sin costear',
+        detalle: 'No se pueden promediar a medias: primero sus componentes.',
+        accion: null, baches: 12, kg_entrada: 0, kg_seco: 8900,
+        lotes: [{ id: 'm1', code: 'MZ-2026-0012', status: 'Ready', start_date: null,
+          ready_date: '2026-12-01', kg_input_initial: null, kg_dried_output: 900,
+          kg_materia: 0, componentes_sin_costear: 2 }] },
+    ],
+  },
   '/api/lot-input-sources-create': { input_source: { id: 'is2' } },
   '/api/lot-input-sources-delete': { ok: true },
   '/api/kpi-targets-list': {
@@ -1704,4 +1738,95 @@ test('materia · cuando cuadra, lo dice en verde y no pide más', async () => {
     [{ ...FUENTE[0], kg: 1000 }]);
   assert.match(cuerpo.textContent || '', /cuadra/);
   assert.equal(cuerpo.querySelector('input[type="number"]').value, '', 'no prellena nada');
+});
+
+// ── El centro de costeo ─────────────────────────────────────────
+//
+// Agrupar por POR QUÉ y no por bache es lo que convierte una lista
+// de 292 filas en cinco decisiones.
+
+test('costeo · las cinco causas, con su cuenta y su acción', async () => {
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+
+  assert.match(txt, /292 baches/);
+  assert.match(txt, /Sin materia registrada/);
+  assert.match(txt, /Materia corta/);
+  assert.match(txt, /Sin tarifa a su fecha/);
+  assert.match(txt, /Listos sin costo cerrado/);
+  assert.match(txt, /Mezclas con componente sin costear/);
+  assert.equal(node.querySelectorAll('.ctrm-causa').length, 5);
+  assert.match(txt, /Costear 273/, 'la acción masiva dice cuántos');
+});
+
+test('costeo · las mezclas no ofrecen acción, y dicen de qué dependen', async () => {
+  // Darle un botón a algo que va a fallar es peor que no darlo.
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /bloqueadas/);
+  assert.match(txt, /se destraban solas al resolver 1, 2 y 4/);
+});
+
+test('costeo · una causa sin nada pendiente no se puede abrir', async () => {
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const botones = [...node.querySelectorAll('.ctrm-causa')];
+  const sinTarifa = botones.find((b) => /Sin tarifa/.test(b.textContent));
+  assert.equal(sinTarifa.disabled, true);
+  assert.match(sinTarifa.textContent, /nada pendiente/);
+});
+
+test('costeo · abre la primera causa con algo, y lista sus baches', async () => {
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /26-738/);
+  assert.match(txt, /26-679/);
+  assert.match(txt, /2\.538,00 kg/);
+  assert.match(txt, /sin materia/);
+});
+
+test('costeo · al cambiar de causa cambia la tabla', async () => {
+  const mod = await import(viewUrl('admin-costeo.js'));
+  const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+  await new Promise((r) => setTimeout(r, 0));
+  const corta = [...node.querySelectorAll('.ctrm-causa')]
+    .find((b) => /Materia corta/.test(b.textContent));
+  corta.click();
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = node.textContent || '';
+  assert.match(txt, /26-722/);
+  assert.match(txt, /faltan 64,00 kg/, 'dice cuánto falta en cada uno');
+});
+
+test('costeo · cuando no queda nada, lo dice y no muestra tablas vacías', async () => {
+  const prev = CANNED['/api/costing-center'];
+  CANNED['/api/costing-center'] = { total_sin_costear: 0, hay_tarifas: true, causas: [] };
+  try {
+    const mod = await import(viewUrl('admin-costeo.js'));
+    const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+    await new Promise((r) => setTimeout(r, 0));
+    const txt = node.textContent || '';
+    assert.match(txt, /Todo costeado/);
+    assert.equal(node.querySelectorAll('.ctrm-causa').length, 0);
+  } finally { CANNED['/api/costing-center'] = prev; }
+});
+
+test('costeo · sin ninguna tarifa creada, lo avisa arriba', async () => {
+  // Es la causa raíz de que nada se pueda costear, y el enlace lleva
+  // a donde se arregla.
+  const prev = CANNED['/api/costing-center'];
+  CANNED['/api/costing-center'] = { ...prev, hay_tarifas: false };
+  try {
+    const mod = await import(viewUrl('admin-costeo.js'));
+    const node = await mod.adminCosteoView({ session: SESSIONS.admin });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.match(node.textContent || '', /no hay ninguna tarifa creada/);
+  } finally { CANNED['/api/costing-center'] = prev; }
 });
